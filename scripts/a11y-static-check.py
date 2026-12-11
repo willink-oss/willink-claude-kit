@@ -2,6 +2,13 @@
 # =============================================================
 # a11y-static-check.py — accessibility static gate (detection only)
 #
+# 正本への取り込み（2026-11-26・uragawa #1490）: 公開キット側で育った版を正本に戻し、
+# 正本の最小版（2026-11-10）が直していた偽陽性 3 件の扱いを足した:
+#   ① htmlFor と id が同じテンプレート式 — 元から結び付く（error にしない）
+#   ② TS の型引数 `Promise<Image>` を要素と読まない／alt を持ちうる props の展開は判定できない
+#   ③ id や名前を props の展開で渡す select / textarea は判定できない
+#   判定できない物は error でなく warn（A11Y-WEB-SPREAD-UNVERIFIED）で分母つきに印字する。
+#
 # Goal: fail a build when a UI change ships an interactive element that a screen
 # reader cannot use. The rule set is the "accessible name / role / state" triad
 # (WCAG 2.2 SC 4.1.2) applied to the three stacks this kit targets:
@@ -730,6 +737,17 @@ WEB_KEY_ATTRS = ("onKeyDown", "onKeyUp", "onKeyPress", "onkeydown")
 WEB_CONTROLS = {"button", "a", "summary"}
 WEB_FIELDS = {"input", "select", "textarea"}
 WEB_NAME_ATTRS = ("aria-label", "aria-labelledby", "title", "alt")
+# `<` の直前が識別子の文字なら TS の型引数（`Promise<Image>`）として要素に数えない。
+# ただし `return<div>` のように直前の語が JSX を置ける語なら要素として読む。
+JSX_AFTER = {"return", "yield", "await", "case", "default", "else", "do", "in", "of", "typeof", "void"}
+SPREAD_RE = re.compile(r"\{\s*\.\.\.")
+
+
+def _is_type_argument(masked, pos):
+    if pos == 0 or not re.match(r"[A-Za-z0-9_$]", masked[pos - 1]):
+        return False
+    m = re.search(r"[A-Za-z0-9_$]+$", masked[:pos])
+    return not (m and m.group(0) in JSX_AFTER)
 
 
 def markup_masked(text, php=False):
@@ -792,6 +810,8 @@ def scan_markup(rel, text, php, emit):
     masked = markup_masked(text, php=php)
     tags = []
     for m in TAG_RE.finditer(masked):
+        if not php and m.group(1) != "/" and _is_type_argument(masked, m.start()):
+            continue
         closing = m.group(1) == "/"
         name = m.group(2)
         selfclose = m.group(4) == "/" or name.lower() in ("img", "input", "br", "hr", "source", "meta", "link")
@@ -897,7 +917,17 @@ def scan_markup(rel, text, php, emit):
 
         # img / next-Image alt
         if lname in ("img", "image"):
-            if "alt" not in attrs:
+            if "alt" not in attrs and SPREAD_RE.search(t["raw"] or ""):
+                emit(
+                    rule=prefix + "-SPREAD-UNVERIFIED",
+                    severity=WARN,
+                    file=rel,
+                    line=t["line"],
+                    message="<%s> の alt は props の展開で渡るかもしれない — 静的に判定できない" % t["name"],
+                    fix="描画した画面（axe 等）で確かめる。展開の元に alt が無ければ alt を明示する",
+                    snippet=snippet,
+                )
+            elif "alt" not in attrs:
                 emit(
                     rule=prefix + "-IMG-ALT",
                     severity=ERROR,
@@ -977,7 +1007,17 @@ def scan_markup(rel, text, php, emit):
             label_matched = (has_id and id_val in label_for_ids) or wrapped_by_named_label(t["start"])
             if label_matched:
                 continue
-            if not has_name and not has_id:
+            if not has_name and SPREAD_RE.search(t["raw"] or ""):
+                emit(
+                    rule=prefix + "-SPREAD-UNVERIFIED",
+                    severity=WARN,
+                    file=rel,
+                    line=t["line"],
+                    message="<%s> の id や名前は props の展開で渡るかもしれない — 静的に判定できない" % t["name"],
+                    fix="描画した画面（axe 等）で確かめる。共通部品の側で label と id を結ぶ",
+                    snippet=snippet,
+                )
+            elif not has_name and not has_id:
                 emit(
                     rule=prefix + "-FIELD-NAME",
                     severity=ERROR,
@@ -1765,6 +1805,70 @@ def run_self_test():
         check("project: a11y linter present -> no warn",
               _rules(f16).get("A11Y-PROJ-WEB-LINT") is None, str(_rules(f16)))
 
+        # --- 正本の最小版から取り込んだ偽陽性 3 件（2026-11-26）----------------
+        d18 = os.path.join(td, "web_fp")
+        # ① htmlFor と id が同じテンプレート式
+        _write(d18, "src/a.tsx",
+               "export const A = ({ k }: { k: string }) => (<>\n"
+               "  <label htmlFor={`f-${k}`}>名前</label>\n"
+               "  <input id={`f-${k}`} />\n</>);\n")
+        # ② 型引数は要素でない／alt を持ちうる props の展開
+        _write(d18, "src/b.tsx",
+               "async function load(): Promise<Image> { return fetchImage(); }\n"
+               "export const B = (hero: object) => <img {...hero} />;\n"
+               "export const R = () => { return<img src=\"a.png\" alt=\"\" />; };\n")
+        # ③ id や名前を展開で渡す select / textarea
+        _write(d18, "src/c.tsx",
+               "export const C = (p: { field: object }) => (<>\n"
+               "  <select {...p.field}><option>a</option></select>\n"
+               "  <textarea {...p.field} />\n</>);\n")
+        f18, _s18 = scan_tree(d18, project_checks=False)
+        e18 = [f for f in f18 if f["severity"] == ERROR]
+        check("fp: no ERROR on template htmlFor / type arg / spreads", len(e18) == 0,
+              str([(f["file"], f["line"], f["rule"]) for f in e18]))
+        check("fp: spreads are WARN SPREAD-UNVERIFIED x3",
+              _rules(f18).get("A11Y-WEB-SPREAD-UNVERIFIED") == 3, str(_rules(f18)))
+        check("fp: Promise<Image> is not an element",
+              not any(f["file"].endswith("b.tsx") and f["line"] == 1 for f in f18), str(_rules(f18)))
+
+        d19 = os.path.join(td, "web_fp_bad")
+        # 型引数の読み飛ばしが本物の欠落を隠さない
+        _write(d19, "src/d.tsx",
+               "export const D = () => { return<img src=\"a.png\" />; };\n"
+               "export const E = () => <input />;\n")
+        f19, _s19 = scan_tree(d19, project_checks=False)
+        r19 = _rules(f19)
+        check("fp guard: return<img> without alt still ERROR",
+              r19.get("A11Y-WEB-IMG-ALT") == 1, str(r19))
+        check("fp guard: bare <input /> still ERROR",
+              r19.get("A11Y-WEB-FIELD-NAME") == 1, str(r19))
+
+        # --- 実体を子プロセスで起動して exit を確かめる（CLI の配線）------------
+        import subprocess
+
+        def _cli(*argv):
+            r = subprocess.run([sys.executable, os.path.abspath(__file__)] + list(argv),
+                               capture_output=True, text=True)
+            return r.returncode, r.stdout
+
+        rc, _o = _cli("--root", d19, "--no-project-checks")
+        check("cli: 本物の欠落で exit 1", rc == 1, "rc=%s" % rc)
+        rc, _o = _cli("--root", d18, "--no-project-checks")
+        check("cli: 偽陽性 3 件（warn だけ）は exit 0", rc == 0, "rc=%s" % rc)
+        rc, _o = _cli("--root", d18, "--no-project-checks", "--strict")
+        check("cli: --strict では warn も exit 1", rc == 1, "rc=%s" % rc)
+        rc, _o = _cli("--root", d12, "--no-project-checks")
+        check("cli: 走査 0 件は exit 3（不明）", rc == 3, "rc=%s" % rc)
+        rc, out = _cli("--root", d19, "--no-project-checks", "--json")
+        try:
+            json.loads(out)
+            parsed = True
+        except ValueError:
+            parsed = False
+        check("cli: --json（旧版の別名）で JSON を出す", rc == 1 and parsed, "rc=%s" % rc)
+        rc, _o = _cli()
+        check("cli: --root 無しは exit 2", rc == 2, "rc=%s" % rc)
+
         # --- rule filter ----------------------------------------------------
         f17, _s17 = scan_tree(d1, rules={"A11Y-FLUTTER-NAME"}, project_checks=False)
         check("--rules filter keeps only the asked rule",
@@ -1799,11 +1903,14 @@ def main():
                     help="permit writing a baseline with MORE errors than before (must be justified)")
     ap.add_argument("--strict", action="store_true", help="warnings fail too")
     ap.add_argument("--format", choices=("text", "json"), default="text")
+    ap.add_argument("--json", action="store_true", help="--format json と同じ（正本の旧版との互換）")
     ap.add_argument("--exclude", action="append", default=[], help="extra path substring to skip (repeatable)")
     ap.add_argument("--rules", help="comma-separated rule ids to run (default: all)")
     ap.add_argument("--no-project-checks", action="store_true", help="skip repo-level presence checks")
     ap.add_argument("--self-test", action="store_true", help="hermetic deterministic self-check")
     args = ap.parse_args()
+    if args.json:
+        args.format = "json"
 
     if args.self_test:
         sys.exit(run_self_test())

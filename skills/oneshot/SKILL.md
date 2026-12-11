@@ -16,6 +16,8 @@ allowed-tools: Bash, Read, Write, Edit, Glob, Grep, Agent
 | 仕様を細かく詰め終えていて、人が各 phase に張り付く価値が薄い | **この skill** |
 | 仕様がまだ揺れている・相談しながら作りたい | `/build`（対話） |
 | とにかく速く MVP を回したい | `/mvp`（別 skill・未実装）。それまでは `/build` |
+
+> `/build` は正本（このハーネス）には無い。consumer 側の対話の実装の手順を指す（無ければ「探す → 計画 → 実装 → `verifier` で確かめる」を対話で回す）。subagent の呼び名は正本の `core/agents/` にある `explorer`（調べ役）と `verifier`（確かめ役）にそろえる。
 | merge・deploy・公開・価格・顧客リポへの write が要る（Level 2 以上） | **使わない**（起動時に拒否する） |
 
 ## 1. 道具の在処（最初に 1 回だけ解決して、以後はそのパスをそのまま書く）
@@ -35,7 +37,7 @@ try:
     cands += [os.path.join(e["installPath"], "scripts") for e in es if e.get("installPath")]
 except Exception:
     pass
-cands += [os.path.abspath("scripts/engines")]   # 正本（willink-harness）の中で使うとき
+cands += [os.path.abspath("scripts/engines")]   # ハーネスの正本の中で使うとき
 hit = next((c for c in cands if os.path.isfile(os.path.join(c, "oneshot-preflight.py"))), "")
 print(hit or "❓ oneshot-preflight.py が見つからない — claude plugin update willink-claude-kit@iwillink")
 PY
@@ -56,6 +58,14 @@ hook（kit を有効にしていれば自動で効く・`oneshot/state.json` が
 ## 2. Phase −1 — 利用者と契約を作る（対話・時間の上限なし・**無人の指示はまだ効かない**）
 
 ここは人が居る区間。**分からないことは止まって聞く**のが正しい。速さのために切り上げない。
+
+### 2-0. 依頼文がすでに答えを持っているとき（「確認なしで」と言われた時の入り方・2026-11-11 責任者決定）
+
+「途中を見ない」「確認を求めずに最後まで」と言われても、**この Phase −1 を飛ばして実装に入らない**（`start` しないと state.json が無く、hook も予算も効かない）。代わりに次で入り方を決める。
+
+1. 依頼文から 3 の 6 問の答えを拾う。**6 問すべてと予算（6 の期限・失敗の許容・途中経過・subagent の回数）が依頼文に書いてあり、かつ確認なしで進めてよいと明示されている時だけ**、依頼文を「走らせてよい」の承認として扱う。答えを推して埋めない・既定値を置かない（4 の「画面を触らない」も依頼文に書いてあることが要る）。
+2. 揃っている時: 1〜4 を対話なしで行い、5 は `python3 $K/oneshot-spec.py spec --approval-quote "<依頼文の承認の部分をそのまま>"` で spec.md に承認の原文を残す。そのまま 6 → §3 へ進む。
+3. 1 つでも欠けている時: 推して埋めずに止まる。契約の下書き（`oneshot.yaml` と分かっている分）を残し、`python3 $K/oneshot-preflight.py note --status escalated --blocker "依頼文に <欠けた問い> の答えが無い（人が決める）"` で理由を残して手番を終える（start の前でも state.json に escalated が残る）。欠けた問いを 1 回で全部並べる。
 
 1. **作業場所を分ける。** 主 checkout に触らない: `git worktree add -b oneshot/<slug> <dir> <base>` を作り、以後はその中で作業する
    **セッション自体を `<dir>` で起動し直す（必須）。** hook は書き込み先と cwd・`cd <dir>` から守る対象を決めるので、主 checkout で
@@ -96,9 +106,9 @@ python3 $K/oneshot-preflight.py start
 
 1. **境界を確かめる**: `python3 $K/oneshot-preflight.py boundary` — 0 = 続ける／2 = 予算（attempts / minutes / tokens）を超えた → §5-2 escalate／3 = 人が `oneshot/STOP` を置いた → §5-3 割り込み。
    試行の上限は state の周の数で数える（goal-loop の state を消しても数え直さない）。
-2. **初周だけ**: 影響が 3 軸以上なら dev-explorer を並列で（読み取りのみ）。dev-planner の計画を `oneshot/plan.md` に書く（a11y は「N/A」でも書く・worktree に残り PR には載らない）。`python3 $K/oneshot-preflight.py note --phase plan --text "<次の周への注意 1 行>"`。
+2. **初周だけ**: 影響が 3 軸以上なら調べ役 `explorer`（`core/agents/explorer.md`・読み取りのみ）を並列で。計画はメイン Claude が `oneshot/plan.md` に書く（a11y は「N/A」でも書く・worktree に残り PR には載らない）。`python3 $K/oneshot-preflight.py note --phase plan --text "<次の周への注意 1 行>"`。
 3. **実装する**（メイン Claude が Generator。実装は subagent に委ねない）。**一発達成を狙わず、前の周の指摘を 1 歩だけ直す。** scope の外・契約・gate の設定には触らない（hook が止める。止められたら案内の代替手順に従う）。
-4. **検証する**: dev-tester ∥ dev-reviewer（Checker・読み取りのみ）。subagent のモデルは「設計の余地」で選ぶ — データモデル・状態遷移の判断が要るなら大きいモデル、型どおりの追加・定型の検査なら小さいモデル。
+4. **検証する**: 確かめ役 `verifier`（`core/agents/verifier.md`・編集の道具を持たない Checker）にテストの実走とレビューを任せる（テストとレビューを分けて 2 つ並列にしてもよい）。subagent のモデルは「設計の余地」で選ぶ — データモデル・状態遷移の判断が要るなら大きいモデル、型どおりの追加・定型の検査なら小さいモデル。
    終わったら数を残す（報告書の Checker 行の出所）: `python3 $K/oneshot-preflight.py note --checker-findings <指摘の総数> --checker-remaining <残> --reviewer-rounds <周> --tester-rounds <周> --subagents <起動の合計>`。
 5. **判定する**（完了は exit code だけ。自己申告で「できました」と書かない）:
    ```bash
@@ -142,9 +152,23 @@ resume は契約の基準をその commit に移し、**名指しした変更だ
 ### 5-3. 人の割り込み（`oneshot/STOP`・Ctrl-C）
 
 `boundary` が exit 3 を返したら、その周の境界で止まる（kill しない・worktree も途中の commit も捨てない）。
-state.json の `phase` を見て `/build` の該当 phase から**対話で**続ける（実装中なら Phase 3、検証中なら Phase 4）。
+state.json の `phase` を見て、その段から**対話で**続ける（実装中なら実装、検証中なら検証。consumer に対話の実装の手順（例: `/build`）があればその該当の段から）。
 止まっている間（stopped / escalated）は、対話中でも契約・spec・gate 設定・`oneshot/` を Claude は書けない（hook が止める・直すのは人）。
 同じ契約で無人区間に戻るなら人が `resume`、やめるなら人が `oneshot/state.json` を片付ける（止まった run の上で `start` し直すことはできない）。
+
+## 5-4. 無人で起動するとき（`claude -p` から回す）
+
+人が見守る対話のセッションではなく、定期実行や別のプロセスから `claude -p` で `/oneshot` の周を回すときは、起動の引数で 2 つを最初から入れる。
+
+1. **手番の終え方の指示を、最初の手番から system prompt に入れる**: §6 の段落をファイルに置き、`--append-system-prompt "$(cat <その段落のファイル>)"` で渡す。
+   **途中の手番で足さない**（途中で system prompt を変えると thinking が効かなくなる）。無人の run では、テキストだけで終わった手番は報告であって完了ではない。
+   完了は §4-5 の `goal-loop.sh` の exit code だけで判定し、同じ未完了項目への自動の続行は 2〜3 回で止める（`stop-oneshot-continue.sh` が既定 3 回で人に出す）。
+2. **時間と費用の 2 つの上限を持つ**: 試行の上限（`budget.attempts` と `goal-loop.sh --max`）に加えて、`--max-budget-usd <額>` を付ける（`--print` / `-p` の時だけ効く）。
+   既定は **平常の 1 周の費用の 4〜8 倍**（平常を殺さず、暴走だけを止める幅）。平常の費用は実測した値から決め、推測で置かない。上限に達して止まったら §5-2 escalate と同じ扱いにする。
+
+```bash
+claude -p "<この周の指示>" --append-system-prompt "$(cat oneshot/turn-ending.txt)" --max-budget-usd "${ONESHOT_MAX_BUDGET_USD:?平常の 4〜8 倍を実測から決めて渡す}"
+```
 
 ## 6. 無人区間の常設指示（`start` が exit 0 を返してから効く。Phase −1 では効かない）
 

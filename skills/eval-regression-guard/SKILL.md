@@ -51,4 +51,4 @@ python3 scripts/eval-harness.py regression-guard --self-test
 
 - 実装: `scripts/eval-harness.py`（`compute_regression_guard` / `_to_score_map` / self-test `st_regression_guard`）
 - 全サブ一括 self-test: `python3 scripts/eval-harness.py --self-test`（全11サブ pass で exit0）
-- 決定論ゲート方針: `docs/incidents.md`（「ゴール到達型ループの停止は決定論ゲートで判定」）・原則 P1/P2
+- 決定論ゲート方針: `docs/harness/incidents.md`（「ゴール到達型ループの停止は決定論ゲートで判定」）・原則 P1/P2

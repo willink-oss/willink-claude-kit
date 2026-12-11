@@ -1,76 +1,48 @@
 ---
 name: maker-checker-relay
-description: "Relay a Generator (implementer = Maker) and a read-only Verifier (Checker — the kit's dev-reviewer agent, a /review session, or a human) until tests are green AND the Checker has zero blocking findings. A goal-loop wrapper whose stop condition is a deterministic gate, not the model's self-report. Triggers: maker-checker, generator-verifier relay, implement-then-review loop, no self-review, /review loop, relay."
-allowed-tools: Bash, Read, Write, Edit, Glob, Grep, Agent
+description: "実装する者（Maker）と確かめる者（Checker）を分け、Maker のテスト緑・Checker が仕様から書いた反例テスト 1 本以上が緑・ブロッキングの指摘 0 の全部がそろうまで止めないループの判定。テストと実装を同じ者が書いて同じ誤解で両方緑になるのを防ぐ。トリガー語彙: Maker-Checker, maker checker relay, 実装とレビューを分ける, 反例テスト, generator verifier, 自己レビュー禁止, 同じ誤解で両方緑, relay"
 ---
 
-# maker-checker-relay
+# maker-checker-relay — Checker も仕様からテストを書く
 
-A wrapper over `scripts/goal-loop.sh` (the stop primitive) that separates the **Generator
-(implementer = Maker)** from the **Verifier (a read-only reviewer = Checker)** and relays
-between them until **BOTH** hold:
+> エンジン: `scripts/maker-checker-relay.py`（止めてよいかの判定）。試行の上限は `scripts/goal-loop.sh` が数える。
 
-- **Maker's tests are green** (a deterministic test command exits 0), and
-- **the Checker has zero blocking findings** (a `review.out` with no `BLOCKER` lines).
+## なぜ
 
-This is the kit's Generator-Verifier principle applied to the *fix loop*. The point is to
-remove the self-review bias — an implementer who reviews their own diff and declares it
-"fixed". "Done" is decided by a deterministic gate's exit code, never by self-report; the
-loop is bounded by `--max` (default 3) so it always terminates.
+実装した本人が自分でレビューして「直った」と言う形は自己申告と同じ。そこで Maker と Checker を分け、「Maker のテストが緑」かつ「Checker の指摘 0」で止めてきた。しかし **テストは Maker が書いていた**。Checker は読むだけで、別の前提からテストを書かない。テストと実装を同じ者が書くと **同じ誤解で両方とも緑になる**（緑は 1 つの性質しか証明しない）。
 
-## The Checker role
+## 役割
 
-The Checker is any **read-only** reviewer that writes findings to a file — in this kit the
-natural fit is the **`dev-reviewer` agent** (spawn it read-only on the diff), but a
-`/review` session or a human works identically. What matters is that it runs in a *separate
-context* from the Maker and marks each blocking finding with a line containing `BLOCKER`
-(non-blocking nits are left unmarked).
+| 役 | やること | やらないこと |
+|---|---|---|
+| Maker（実装） | テストを 1 歩緑に近づける実装を 1 増分だけ | 自分の実装のレビュー・Checker のテストの書き換え |
+| Checker（読み取り専用のレビュー + 反例テスト） | **仕様（実装ではなく）を読んで** 反例のテストを 1 本以上書く・diff を読んで指摘を `review.out` に書く（ブロッキングは 1 件 1 行に `BLOCKER`） | 実装の修正 |
 
-## How to run
+Checker のテストは Checker の置き場（例: `tests/checker/`）に置き、Maker はそこを書かない（scope の hook か CODEOWNERS で縛れるなら縛る）。
 
-1. Decide the Maker DoD (a deterministic test command, exit 0 = green) and the Checker's
-   findings file `review.out`.
-2. Advance the relay one step at a time (call at the top of each cycle, branch on exit code):
+## 手順
+
+1. 判定のコマンドを作る:
+   ```bash
+   CHECK=$(python3 scripts/maker-checker-relay.py --print-check \
+     --test "<Maker のテスト>" --checker-tests "tests/checker/*" \
+     --checker-test "<反例テストの実行>" --review-out review.out)
    ```
-   bash "${CLAUDE_PLUGIN_ROOT:-.}/scripts/maker-checker-relay.sh" --tick \
-       --test "<Maker's deterministic test>" \
-       --review-out review.out [--blocker-pattern BLOCKER] \
-       [--goal "<desc>"] [--max 3] [--state .goal-loop-maker-checker.state]
-   ```
-   - **exit 1 (🔁 CONTINUE)**:
-     - **Maker** (implementer): make ONE increment toward green tests. Do **not** self-review.
-     - **Checker** (read-only reviewer — the `dev-reviewer` agent, `/review`, or a human):
-       review the diff, write findings to `review.out`, and put `BLOCKER` on each blocking
-       finding's line (omit nits). Then re-run `--tick`.
-   - **exit 0 (✅ COMPLETE)**: tests green AND zero `BLOCKER` lines. Commit / PR.
-   - **exit 2 (🛑 CAP)**: over `--max`. Stop and escalate to a human; record the unmet goal
-     wherever you track blockers.
-3. Reset the attempt counter with `--reset` when starting a new relay.
-4. To wire it into goal-loop by hand, `--print-check` prints the `--check` string (already
-   pointed at `--gate`, so the pass/fail logic is defined once).
+2. 各周の始めに goal-loop で判定する:
+   `bash scripts/goal-loop.sh --goal "<説明>" --check "$CHECK" --max 3 --state .relay.state`
+   - exit 1（CONTINUE）: 判定の 1 行が、どの段で止まったか（maker / checker-tests / checker-test / review）を言う。その段の役が 1 歩進める
+   - exit 0（GOAL MET）: 全段そろった。commit / PR へ
+   - exit 2（CAP）: 上限。人に上げる
+3. Checker の反例テストが赤のときは、Maker の実装か Checker の仕様の読みのどちらかが違う。どちらが正しいかは **仕様の文** に戻って決める（多数決や声の大きさで決めない）
 
-## Deterministic --check (self-test)
+## 決定論 --check
 
 ```
-bash "${CLAUDE_PLUGIN_ROOT:-.}/scripts/maker-checker-relay.sh" --self-test
+python3 scripts/maker-checker-relay.py --self-test
 ```
+exit 0 = 引数の欠け・Maker 赤・**反例テスト 0 本（Maker 緑でも止めない）**・反例テスト赤・レビュー無し・BLOCKER あり・空の反例テストを数えない・全段そろえば止めてよい（案内した代替手順）・`--print-check` の形、が期待どおり。
 
-- **exit 0**: the wrapper is healthy — verified `bash -n`, that it references `goal-loop.sh`,
-  the stop wiring (`--reset/--check/--max/--state`), the pass/fail truth table (7 cases:
-  green+clean = pass; green+blockers, red+clean, red+blockers, green+not-reviewed,
-  no-test-command, and a malformed `--blocker-pattern` = fail — the gate fails CLOSED when
-  its own matcher errors), and `--print-check` end-to-end (2 cases), all on hermetic
-  fixtures (`mktemp -d`, cleaned up — no repo residue).
-- **non-zero**: a gap in the pass/fail logic, wiring, or syntax.
+## 参照
 
-## When to use / not
-
-- ✅ A deterministic Maker DoD exists (green tests) and independent review matters.
-- ❌ No deterministic test, or a single-shot change that needs no iteration (use `/build`).
-
-## Related
-
-- primitive: `scripts/goal-loop.sh` (exit 0=GOAL MET / 1=CONTINUE / 2=CAP REACHED)
-- wrapper: `scripts/maker-checker-relay.sh` (`--gate` / `--print-check` / `--tick` / `--reset` / `--self-test`)
-- Verifier role: the `dev-reviewer` agent (read-only), or a `/review` session
-- command: `/goal-loop` (`commands/goal-loop.md`); profile: `docs/harness-profile.md`
+- 停止の仕組み: `scripts/goal-loop.sh`（0 = GOAL MET / 1 = CONTINUE / 2 = CAP）
+- 読み取り専用の確かめ役: `core/agents/verifier.md`

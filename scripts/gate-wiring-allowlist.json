@@ -1,0 +1,33 @@
+{
+  "_why": "gate-wiring-audit.py の除外。必ず走る場所（workflow・hooks.json・consumer の雛形）から呼ばず、人やエージェントが手で回す道具だけを理由つきで置く。理由の無い行は gate-wiring-audit が exit 2 で止める。配線したら行を消す（残すと「古い除外」で出る）",
+  "allowed": [
+    {
+      "gate": "mutation-check.py",
+      "reason": "守りを外すと赤になるかを PR ごとに手で 1 件ずつ回す道具（開発標準 §15-1）。毎回の CI で回す対象が決まらない"
+    },
+    {
+      "gate": "store-asset-check.py",
+      "reason": "ストアに出す画像の実ファイルを提出前に手で検品する道具（開発標準 §17）。リポに画像が無いので CI で回す先が無い"
+    },
+    {
+      "gate": "claim-citation-check.py",
+      "reason": "原稿の claim 行の出典を、公開や引用の前に手で回す道具。どのリポにも原稿の置き場の決まりが無いので、毎回の CI で回す先が決まらない"
+    },
+    {
+      "gate": "apply-ledger-check.py",
+      "reason": "台帳と実測は使う側のリポが持ち、使う側の定期実行から呼ぶ。この正本には適用の対象の一覧を置かないので、ここの CI で回す先が無い"
+    },
+    {
+      "gate": "red-owner.py",
+      "reason": "赤いゲートの持ち主を調べる時に、そのゲートのコマンドを渡して手か CI の失敗時に回す道具。単独で回す対象が無い"
+    },
+    {
+      "gate": "token-role-check.py",
+      "reason": "画面を持つ consumer が自分の CSS に当てる検査（本リポに画面の CSS は無い）。self-test は CI の engine self-tests で毎 PR 回る"
+    },
+    {
+      "gate": "arch-metrics.py",
+      "reason": "依存グラフ（Ca・Ce・I・循環）は consumer が自分のコードに当て、consumer の CI か定期実行から呼ぶ（この正本に測る先のコードは無い）。必須の検査にするかは観測の後で決める。self-test は CI の engine self-tests で毎 PR 回る"
+    }
+  ]
+}

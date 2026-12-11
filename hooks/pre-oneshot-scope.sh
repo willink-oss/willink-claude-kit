@@ -30,6 +30,41 @@ LIB=""
 for c in "$HERE/../scripts/_oneshot.py" "$HERE/../../scripts/_oneshot.py" "$HERE/../engines/_oneshot.py"; do
   [ -f "$c" ] && { LIB="$c"; break; }
 done
+# Codex の apply_patch（file_path が無く、パッチの見出しに編集先が並ぶ）は、見出しの 1 本ずつを Write として
+# 同じ判定に通す（2026-11-10 P-035。pre-file-protect.sh と同じ取り出し方）。1 本でも止まれば全体を止める。
+# 見出しが 0 本のパッチは、名前の無い 1 本として通す（無人区間では scope の外として止まる・fail-closed）。
+SPLIT=$(printf '%s' "$IN" | python3 -c '
+import json, re, sys
+try:
+    d = json.loads(sys.stdin.read() or "{}")
+except Exception:
+    sys.exit(0)
+ti = d.get("tool_input") or {}
+if not isinstance(ti, dict) or ti.get("file_path") or ti.get("notebook_path") or d.get("tool_name") == "Bash":
+    sys.exit(0)
+def strings(x):
+    if isinstance(x, str): yield x
+    elif isinstance(x, dict):
+        for v in x.values(): yield from strings(v)
+    elif isinstance(x, list):
+        for v in x: yield from strings(v)
+text = "\n".join(strings(ti)).replace("\r", "")
+if "*** Begin Patch" not in text:
+    sys.exit(0)
+paths = [m.group(2).strip() for m in re.finditer(r"^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$", text, re.M)]
+for p in paths or ["(apply_patch の見出しが無い)"]:
+    print(json.dumps({"tool_name": "Write", "cwd": d.get("cwd") or "", "tool_input": {"file_path": p}}))
+' 2>/dev/null)
+if [ -n "$SPLIT" ]; then
+  while IFS= read -r _one; do
+    [ -n "$_one" ] || continue
+    printf '%s' "$_one" | bash "$0"; _rc=$?
+    [ "$_rc" -eq 0 ] || exit "$_rc"
+  done <<EOF_SPLIT
+$SPLIT
+EOF_SPLIT
+  exit 0
+fi
 PROG=''
 read -r -d '' PROG <<'PY' || true
 import json, os, re, sys

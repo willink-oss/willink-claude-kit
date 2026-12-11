@@ -28,9 +28,13 @@
     matcher は見ない（kit の hooks.json は matcher を持たず、inline も同じ形で写すので今は差が出ない。
     将来 matcher で分ける配線が出たら (event, matcher, script) に広げる）
 
+  - settings のキー: hooks のイベント名が git の hook の名前（PreCommit・PostCommit・PrePush 等）なら ❌。
+    Claude Code のイベントではなく、黙って無視されるか settings ごと読み捨てられる（2026-04 に permissions と
+    hooks が無効になっていた）。知らないイベント名とトップレベルの effortLevel は ⚠（止めない）
+
 判定:
   exit 0 … 二重 0 本（kit が有効で cache に hooks.json が無い = 更新で二重になる本数を ⚠️ で印字）
-  exit 1 … 二重 1 本以上（❌ と、代替手順 (A)(B) を印字）
+  exit 1 … 二重 1 本以上（❌ と、代替手順 (A)(B) を印字）か、git の hook 名のイベントがある
   exit 2 … 測れていない（settings.json が無い / settings・registry・hooks.json のどれかが読めない /
            想定外の例外）。**0 本ではない**
 
@@ -50,6 +54,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -72,6 +77,9 @@ KIT_HOOK_NAMES = frozenset((
     "pre-compact-snapshot.sh", "instructions-loaded-log.sh",
     "post-oneshot-elapsed.sh", "stop-oneshot-continue.sh",   # 2026-09-25 /oneshot の無人区間（state.json が無ければ何もしない）
     "pre-oneshot-scope.sh",                                  # 2026-09-25 同上・scope 外への Write と外への到達を止める
+    "pre-coordinate-click.sh",                               # 2026-11-10 座標クリックに注意を返す（advisory・M-027 / K-030）
+    "pre-bash-trim-output.sh",                               # 2026-12-01 長い出力を失敗の行と末尾に絞る（opt-in・advisory・uragawa #2102）
+    "session-end-check.sh",                                  # 2026-11-10 セッションの終わりに未 commit・未 push を数える（A-005）
 ))
 
 
@@ -152,6 +160,45 @@ def read_settings(target, config_dir):
             enabled[k] = v
             scope_of[k] = scope
     return inline, enabled, scope_of, n_read, broken, per_layer, pair_scopes
+
+
+# Claude Code の hook イベント（2026-11 時点で知っているもの）。ここに無い名前は ⚠（新しいイベントかもしれない）
+KNOWN_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "Notification", "UserPromptSubmit",
+                "SessionStart", "SessionEnd", "Stop", "StopFailure", "SubagentStart", "SubagentStop", "PreCompact",
+                "PostCompact", "PermissionRequest", "InstructionsLoaded", "Setup", "ConfigChange",
+                "WorktreeCreate", "WorktreeRemove", "TeammateIdle", "TaskCompleted", "TaskCreated",
+                "Elicitation", "ElicitationResult"}
+# git の hook と混同した名前。Claude Code は黙って無視するか、settings ごと読み捨てる → ❌
+GIT_HOOK_LIKE = {"precommit", "postcommit", "prepush", "commitmsg", "preparecommitmsg", "prerebase",
+                 "postcheckout", "postmerge", "prereceive", "postreceive", "premerge", "premergecommit"}
+# 置き場所を誤りやすいキー（2026-04 にトップレベルの effortLevel が読まれず、env の CLAUDE_CODE_EFFORT_LEVEL に移した）
+MISPLACED_KEYS = {"effortLevel": "効く置き場所を確かめる（旧版では無効キーで、env.CLAUDE_CODE_EFFORT_LEVEL に移した）"}
+
+
+def schema_issues(target, config_dir):
+    """3 層の settings の hooks のイベント名と、置き場所を誤りやすいキーを見る。(errors, warnings) を返す。"""
+    errors, warnings = [], []
+    for scope, p in (("user", os.path.join(config_dir, "settings.json")),
+                     ("project", os.path.join(target, ".claude", "settings.json")),
+                     ("local", os.path.join(target, ".claude", "settings.local.json"))):
+        try:
+            with open(p, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except (OSError, ValueError):
+            continue  # 無い・壊れているは read_settings 側が扱う
+        if not isinstance(d, dict):
+            continue
+        for ev in (d.get("hooks") or {}) if isinstance(d.get("hooks"), dict) else {}:
+            norm = re.sub(r"[^a-z]", "", ev.lower())
+            if norm in GIT_HOOK_LIKE:
+                errors.append("%s: hooks.%s は git の hook の名前で、Claude Code のイベントではない"
+                              "（git の hook は .githooks/ に置き core.hooksPath で配線する）" % (scope, ev))
+            elif ev not in KNOWN_EVENTS:
+                warnings.append("%s: hooks.%s は知らないイベント名（綴りか、新しいイベントかを確かめる）" % (scope, ev))
+        for k, why in MISPLACED_KEYS.items():
+            if k in d:
+                warnings.append("%s: トップレベルの %s — %s" % (scope, k, why))
+    return errors, warnings
 
 
 def find_kit_hooks(config_dir, plugin, target):
@@ -295,6 +342,13 @@ def _hooks_json(hooks):
     return {"hooks": {ev: [{"hooks": [{"type": "command",
                                        "command": 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/%s"' % n}]}]
                       for ev, n in hooks}}
+
+
+def schema_issues_for(doc):
+    """self-test 用: 1 つの settings の dict を検査する。"""
+    with tempfile.TemporaryDirectory() as t:
+        _write(os.path.join(t, ".claude", "settings.json"), doc)
+        return schema_issues(t, os.path.join(t, "nowhere"))
 
 
 def self_test():
@@ -477,6 +531,26 @@ def self_test():
         r = analyze(proj, kit_hooks=mut, config_dir=os.path.join(tmp, "nowhere"))
         chk("検出側: hook を呼ばない変異体の hooks.json は 0 本（偽の赤を出さない）", (len(r["plugin_hooks"]), r["exit"]), (0, 0))
 
+        # --- settings のキーの検査（git の hook 名と混同したイベント・置き場所を誤りやすいキー）----
+        sch = os.path.join(tmp, "sch")
+        os.makedirs(os.path.join(sch, ".claude"))
+        bad = {"hooks": {"PreCommit": [], "PreToolUse": []}, "effortLevel": "high"}
+        _write(os.path.join(sch, ".claude", "settings.json"), bad)
+        me = os.path.abspath(__file__)
+        run = lambda: subprocess.run([sys.executable, me, "--target", sch, "--config-dir", os.path.join(tmp, "nowhere")],
+                                     capture_output=True, text=True)
+        p = run()
+        chk("block: hooks.PreCommit（git の hook 名）は本体を起動して exit 1・❌ を出す",
+            (p.returncode, "hooks.PreCommit" in p.stdout and "❌" in p.stdout), (1, True))
+        chk("トップレベルの effortLevel は ⚠（止めない）", "effortLevel" in p.stdout, True)
+        _write(os.path.join(sch, ".claude", "settings.json"), {"hooks": {"PreToolUse": []}, "env": {"CLAUDE_CODE_EFFORT_LEVEL": "high"}})
+        chk("案内どおり git の hook を外し effort を env に移せば exit 0", run().returncode, 0)
+        _write(os.path.join(sch, ".claude", "settings.json"), {"hooks": {"PreToolUse": [], "BrandNewEvent": []}})
+        p = run()
+        chk("知らないイベント名は ⚠ で、止めない", (p.returncode, "BrandNewEvent" in p.stdout), (0, True))
+        chk("schema_issues: post-commit の綴りの揺れも git の hook と見る",
+            len(schema_issues_for({"hooks": {"post_commit": []}})[0]), 1)
+
     print("\n検査 %d 件: 合格 %d / 不合格 %d" % (n_pass + n_fail, n_pass, n_fail))
     return 0 if n_fail == 0 else 1
 
@@ -496,6 +570,10 @@ def main(argv=None):
     target = os.path.abspath(a.target) if a.target else target_root()
     try:
         r = analyze(target, plugin=a.plugin, kit_hooks=a.kit_hooks, config_dir=a.config_dir)
+        cd = a.config_dir or os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+        r["schema_errors"], r["schema_warnings"] = schema_issues(target, cd)
+        if r["schema_errors"] and r["exit"] == 0:
+            r["exit"] = 1
     except Exception as e:  # noqa: BLE001 — 落ちて rc 1 になると呼び側（install.sh）が ❌ 行を探して黙る
         r = {"target": target, "plugin": a.plugin, "exit": 2,
              "note": "想定外の例外で測れていない（%s: %s）" % (type(e).__name__, e)}
@@ -503,6 +581,10 @@ def main(argv=None):
         print(json.dumps(r, ensure_ascii=False, indent=2))
     else:
         print(render(r))
+        for e in r.get("schema_errors") or []:
+            print("❌ settings のキー: %s" % e)
+        for w in r.get("schema_warnings") or []:
+            print("⚠️  settings のキー: %s" % w)
     return r["exit"]
 
 

@@ -1,0 +1,27 @@
+{
+  "_why": "selftest-depth-check.py の ratchet。2026-11-10 の初回実測で未カバー（self-test が本体を子プロセスで起動していない）だったもの。ここに無い未カバーは exit 1。直したら行を消す。足すのは理由を書いた PR だけ（減らす方向にだけ動かす）",
+  "measured": "2026-11-10 python 28・hook 16 のうち 24",
+  "python": [
+    "scripts/agentlog.py",
+    "scripts/eval-harness.py",
+    "scripts/govern.py",
+    "scripts/harness-lint.py",
+    "scripts/oneshot-report.py",
+    "scripts/regenerate-knowledge-index.py",
+    "scripts/report-shape-check.py",
+    "scripts/secret-scan-audit.py",
+    "scripts/security-backlog.py",
+    "scripts/state-doc-shape-check.py",
+    "scripts/store-asset-check.py",
+    "scripts/build-pack.py",
+    "scripts/export-oss.py",
+    "scripts/marketplace-check.py",
+    "scripts/maturity-check.py",
+    "scripts/secrecy-check.py"
+  ],
+  "hooks": [
+    "core/hooks/instructions-loaded-log.sh",
+    "core/hooks/post-commit-verify.sh",
+    "core/hooks/post-file-eval.sh"
+  ]
+}

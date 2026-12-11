@@ -6,21 +6,21 @@ description: "docs/ の自然言語ルールを棚卸しし、common-mistakes.md
 # rule-promote-audit（自然言語ルール棚卸し + H3 昇格候補抽出）
 
 > `harness-lint.py rule-promote` サブコマンドの skill ラッパ。月次 `/harness-review` の一次資料になる観測 skill。
-> 常駐ルール（`docs/*.md`）は自然言語で書かれ、放置すると肥大・形骸化する。
+> 常駐ルール（`.claude/rules/*.md`）は自然言語で書かれ、放置すると肥大・形骸化する。
 > どのファイルに何行の自然言語ルールがあるかを機械集計し、`common-mistakes.md` の
 > advisory 記述のうち**再発語を含む**ものを H3（BLOCK フック等の決定論検証）への
 > 昇格候補として列挙する（原則 P1 自己申告禁止・決定論ゲート）。
 
 ## 目的
 
-- `docs/*.md` の箇条書き（自然言語ルール行）をファイル別に集計し常駐総量を可視化
+- `.claude/rules/*.md` の箇条書き（自然言語ルール行）をファイル別に集計し常駐総量を可視化
 - `common-mistakes.md` の advisory bullet のうち再発語（再発 / 繰り返 / 習慣 / 毎回 / 何度も 等）を
   含むものを **H3 昇格候補** として抽出する（習慣化した逸脱は決定論検証に格上げすべき証拠）
 - rules dir 欠如は「対象無・観測継続」として exit0（欠如は失敗ではない・空≠ゼロ件）
 
 ## 姉妹 skill との棲み分け
 
-- **本 skill（rule-promote-audit）**: 入力 = `docs/*.md`（静的ルール文書）。ルール行の棚卸し + common-mistakes.md の advisory 記述からの昇格候補。
+- **本 skill（rule-promote-audit）**: 入力 = `.claude/rules/*.md`（静的ルール文書）。ルール行の棚卸し + common-mistakes.md の advisory 記述からの昇格候補。
 - **rule-promotion-extract**: 入力 = `.claude/logs/advisory-fires.jsonl`（advisory フックの発火ログ）。実発火の再発回数集計。
 - 両者は入力源が異なる（文書 vs ランタイムログ）。両方を突合すると「文書に書いた advisory」と「実際に何度も発火した advisory」の両面から昇格候補を検証できる。
 
@@ -49,7 +49,7 @@ python3 scripts/harness-lint.py rule-promote --self-test
 ## 参照
 
 - 実装: `scripts/harness-lint.py`（`run_rule_promote` / `render_rule_promote` / `selftest_rule_promote`・サブコマンド `rule-promote`）
-- 入力: `docs/*.md`（常駐ルール）/ `docs/incidents.md`（advisory 記述）
-- 昇格先: `.claude/hooks/`（H3 BLOCK フック）/ `docs/incidents.md` / `/harness-review`
+- 入力: `.claude/rules/*.md`（常駐ルール）/ `.claude/rules/common-mistakes.md`（advisory 記述）
+- 昇格先: `.claude/hooks/`（H3 BLOCK フック）/ `docs/harness/incidents.md` / `/harness-review`
 - 姉妹 skill: rule-promotion-extract（`scripts/rule-promotion.py`・advisory-fires.jsonl ベース）
 - 設計原則: 原則 P1（自己申告禁止・決定論ゲート）/ 空≠ゼロ件

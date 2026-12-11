@@ -29,10 +29,14 @@ python3 scripts/report-shape-check.py report.md --glossary glossary.json --stric
 | S3 | 「N 件 / N 本 / N ファイル / N 行」の行に分母の印（`/`・中・のうち・走査・分母）があるか | **「0 件」に分母が無い**（他は advisory・`--strict` で違反） |
 | S4 | `--glossary` の語が初出の行で説明されているか（`（…）`・`=`・とは・`:`） | advisory（`--strict` で違反） |
 | S5 | 「別件:」の行数 | 数えるだけ |
+| S6 | 判断を仰ぐ項目があるときに「前提の点検:」の行があるか（依頼と下書きが置いている前提＝型・文体・対象・置き場所を 1〜3 個挙げ、1 つ以上を疑ったか） | 無ければ advisory（時々でよいので違反にしない・`--strict` で違反） |
+| S7 | 判断を仰ぐ項目があるときに「沿った型:」の行があるか（既存の名の通ったフレームワークを名指ししたか。例: StoryBrand・Made to Stick の SUCCESs・AICAS） | 無ければ advisory（`--strict` で違反） |
+| S8 | 「結論」の節で完了を言った（完了・できた・入れた・直した・済み・merged 等）ときに、「証拠:」（判定に使ったコマンドと exit code）と「証明していないこと:」の 2 行があるか | どちらかが無い（緑のチェックは 1 つの性質しか証明しない） |
+| S9 | 「唯一の道・方法・案…」と書いた行の前後 3 行に、削れる軸を数えた根拠（「軸」の語）があるか | 無ければ advisory（原則を捨てる案を「唯一」と書く前に軸を数え直す・`--strict` で違反） |
 
 exit `0` = 形が揃っている / `1` = 違反 / `2` = 空・読めない（0 件とは言わない）。
 
-**代替手順**（落ちたときに機械が案内する直し方はそのまま通る）: 見出しを足す → S1 通過／「語（普通の言葉）」にする → S4 通過／判断を 3 件に絞って残りを件数に → S2 通過。
+**代替手順**（落ちたときに機械が案内する直し方はそのまま通る）: 見出しを足す → S1 通過／証拠と未証明の 2 行を足す → S8 通過／「語（普通の言葉）」にする → S4 通過／判断を 3 件に絞って残りを件数に → S2 通過。
 
 ## 状態文書の検査
 
@@ -54,7 +58,7 @@ python3 scripts/state-doc-shape-check.py docs/HANDOFF.md
 ## 自己テスト
 
 ```sh
-python3 scripts/report-shape-check.py --self-test      # 16 件（block / pass / 代替手順で通る）
+python3 scripts/report-shape-check.py --self-test      # 28 件（block / pass / 代替手順で通る）
 python3 scripts/state-doc-shape-check.py --self-test   # 15 件（hermetic な git リポで ratchet も確認）
 ```
 

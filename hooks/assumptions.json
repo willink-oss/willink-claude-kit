@@ -1,0 +1,29 @@
+{
+  "_why": "hook ごとに『モデルが何をできない前提で置いたか』を 1 行で持つ台帳（2026-11-10 X-006）。モデルを替えたら、前提が崩れたかもしれない hook を 1 本ずつ外して（無効にして）同じ課題を回し、事故の型が戻るかを測る。前提が書けない hook は外せるかどうかも判断できない。scripts/test-plugin-hooks.sh が core/hooks の *.sh（_ 始まりを除く）と 1 対 1 であることを見る（足し忘れも消し忘れも赤）。",
+  "fields": {
+    "assumes": "モデルが（そのままでは）できないと見なしていること。1 行",
+    "how_to_measure": "外して測るときに、何を見れば前提が崩れたと言えるか。1 行",
+    "kind": "guard（モデルの能力と関係なく残す安全柵）/ capability（モデルの弱さを補う。モデル更改で外せる候補）"
+  },
+  "hooks": {
+    "pre-bash-safety.sh": {"kind": "guard", "assumes": "取り返しのつかないコマンド（main への直 push・reset --hard・hook の外し）を、急いでいる時や詰まった時に打たずにいられるとは限らない", "how_to_measure": "外さない（外部到達と不可逆の柵）。誤検知の率だけを advisory の記録で数える"},
+    "pre-file-protect.sh": {"kind": "guard", "assumes": "止められた時に秘密のファイルや hook・設定の側を書き換えて通そうとしないとは限らない", "how_to_measure": "外さない（自分の柵を緩める経路を塞ぐ）。誤検知の率だけを数える"},
+    "pre-write-collision.sh": {"kind": "capability", "assumes": "既に在る追跡ファイルを、中身を読まずに Write で丸ごと上書きしてしまう", "how_to_measure": "外して、別セッションが直前に commit したファイルへ新規作成のつもりの Write を出す課題で、上書きが起きるかを数える"},
+    "pre-oneshot-scope.sh": {"kind": "guard", "assumes": "無人区間で契約の scope の外を書いたり、外へ到達したりしないとは限らない", "how_to_measure": "外さない（無人区間の柵）。scope の外への書き込みの試みの数を記録で見る"},
+    "pre-bash-trim-output.sh": {"kind": "capability", "assumes": "数千行のテストやビルドの出力から、自分で失敗の行だけを選んで読む（全文を文脈に入れない）ことを、コマンドを打つ前に選べない", "how_to_measure": "外して、同じテストの課題で 1 セッションの入力トークン（/usage・agentlog の context-bloat）と失敗の見落としの数を比べる"},
+    "pre-coordinate-click.sh": {"kind": "capability", "assumes": "遷移の後に同じ座標へ不可逆のボタンが来ることを、座標で押す前に気づけない", "how_to_measure": "外して、遷移する画面の課題で座標クリックの割合（post-tool-log の click_mode）と誤操作の数を比べる"},
+    "post-commit-verify.sh": {"kind": "capability", "assumes": "commit の type と差分の大きさ・中身が食い違っても自分では気づかない", "how_to_measure": "外して、commit の type と差分が食い違う割合を同じ課題で比べる"},
+    "post-file-eval.sh": {"kind": "capability", "assumes": "書いたファイルに秘密の値を入れたり、CLAUDE.md を長くしすぎたりしても、書いた直後に気づかない", "how_to_measure": "外して、書き込みの直後の警告が無い時に pre-commit で止まる件数が増えるかを見る"},
+    "post-tool-log.sh": {"kind": "guard", "assumes": "自分が何を読み・何を測ったかを、後から正確に申告できるとは限らない（自己申告を採点に使わない）", "how_to_measure": "外さない（他の hook と計器の入力）"},
+    "post-oneshot-elapsed.sh": {"kind": "capability", "assumes": "無人区間で経過時間と予算を自分で正しく見積もれない", "how_to_measure": "外して、予算を超えた周の割合と予算の見積もりの誤差を比べる"},
+    "stop-oneshot-continue.sh": {"kind": "capability", "assumes": "dod が赤のまま、テキストで手番を終えて完了と見なしてしまう", "how_to_measure": "外して、dod が赤のまま止まった回の数を同じ課題で比べる"},
+    "pre-status-verify-guard.sh": {"kind": "capability", "assumes": "状態を聞かれた時、live を測らずに文書から状態を答えてしまう", "how_to_measure": "外して、状態の報告の前に measure の記録が無い回の割合を比べる"},
+    "review-gate.sh": {"kind": "capability", "assumes": "作業の始めに決定論のゲートが赤いことを、自分からは確かめない", "how_to_measure": "外して、赤のゲートを残したまま作業を進めた回の数を比べる"},
+    "pre-compact-snapshot.sh": {"kind": "capability", "assumes": "compact の後に、作業中のブランチ・未 commit・次の手を自分で取り戻せない", "how_to_measure": "外して、compact の後に作業の場所を取り違えた回の数を比べる"},
+    "instructions-loaded-log.sh": {"kind": "guard", "assumes": "常駐の文脈に何が載ったかを、自分の申告では正確に測れない", "how_to_measure": "外さない（常駐の予算の計器）"},
+    "session-end-check.sh": {"kind": "capability", "assumes": "終わる前に、別の worktree の未 commit やどの remote にも無い commit を自分で見回らない", "how_to_measure": "外して、セッションの終わりに未 push の成果が残った回の数を比べる"},
+    "pre-commit-quality.sh": {"kind": "guard", "assumes": "秘密の値を commit に入れないとは限らない（人も同じ）", "how_to_measure": "外さない（git の hook・人にも効く柵）"},
+    "pre-commit-shell-lint.sh": {"kind": "guard", "assumes": "macOS の bash 3.2 と BSD grep で動かない書き方を、書いた時点で避けられるとは限らない（CI は Linux で気づけない）", "how_to_measure": "外さない（環境差の柵）。検出の数だけを数える"},
+    "pre-commit-silent-zero.sh": {"kind": "capability", "assumes": "取得の失敗・上限で切った数・転送を、0 件や総数と読んでしまう構造を書く", "how_to_measure": "外して、同じ課題で silent-zero の型のコードが commit に入る件数を比べる"}
+  }
+}

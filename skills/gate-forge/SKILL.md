@@ -85,7 +85,7 @@ bash scripts/gate-forge.sh --self-test
   `.claude/hooks/pre-bash-safety.sh`
 - セルフテスト規約 / runner 形式: `.claude/hooks/test-hooks.sh`
 - 監査 + 提案のみ・適用は L3 の同方針 skill: `skills/ci-required-check-installer/SKILL.md`
-- 承認レベル（Level 3 = self-lockout）: `docs/principles.md`
+- 承認レベル（Level 3 = self-lockout）: `docs/harness/principles.md`
 - 規範: 原則 P3（可逆性 × 外部到達 × 金銭/法的）/ 原則 P1（自己申告禁止・決定論ゲート）
 - フック規約（fail-closed=exit 2・stdin JSON・BSD grep 互換・導入はセルフテスト必須）:
-  `docs/incidents.md`「ハーネス・フック」節
+  `docs/harness/incidents.md`「ハーネス・フック」節

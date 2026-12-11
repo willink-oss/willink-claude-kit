@@ -17,7 +17,14 @@ INPUT=$(cat)
 #   並行セッションが共有 checkout を switch した場合にコミットを止める。
 #   ⚠️ ここは jq 判定より前に置く（guard は python3 フォールバックを持つので、
 #      jq が無い環境でも pin は記録できる。ログだけ諦める）。
-_BPG="$(git rev-parse --show-toplevel 2>/dev/null)/scripts/branch-pin-guard.sh"
+#   ⚠️ 記録先は CLAUDE_PROJECT_DIR を優先する（読む側 pre-bash-safety.sh の Pattern 10 と同じ解決・A-007）。
+#      `git rev-parse --show-toplevel` は cwd 依存で、別のリポで作業した回は --record が一度も走らず、
+#      古い pin が残って次の commit を誤って止めた（crew で 2026-09-10 に先に直した）。
+_project_dir() {
+  if [ -n "${CLAUDE_PROJECT_DIR:-}" ]; then printf '%s' "$CLAUDE_PROJECT_DIR"; return; fi
+  git rev-parse --show-toplevel 2>/dev/null || pwd
+}
+_BPG="$(_project_dir)/scripts/branch-pin-guard.sh"
 if [ -x "$_BPG" ]; then
   printf '%s' "$INPUT" | "$_BPG" --record >/dev/null 2>&1 || true
 fi
@@ -106,8 +113,28 @@ elif [ "$TOOL_NAME" = "WebFetch" ]; then
     | sed -n 's|.*https\{0,1\}://\([A-Za-z0-9._-]\{1,\}\).*|\1|p' | head -1)
 fi
 
-# --- Locate repo root (fallback: cwd) ---
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+# --- ツールが見つからない・つながっていないを「0 件」と読ませない（2026-11-10 K-076） ---
+#   ToolSearch が 1 本も返さない・MCP のツールが「未接続 / 不明なツール」を返すのは、
+#   正常な「該当 0 件」ではなく「測れていない」。記録に discovery を残し、モデルにも 1 行返す。
+#   判定は応答の文面の固定の署名だけで行い、応答の本文は記録しない。
+DISCOVERY=""
+case "$TOOL_NAME" in
+  ToolSearch)
+    _RESP=$(printf '%s' "$INPUT" | jq -r '.tool_response | if type == "string" then . else tostring end' 2>/dev/null)
+    case "$_RESP" in
+      ""|"null"|*"No matching"*|*"no matching"*|*"No tools found"*) DISCOVERY="none" ;;
+    esac
+    ;;
+  mcp__*)
+    _RESP=$(printf '%s' "$INPUT" | jq -r '.tool_response | if type == "string" then . else tostring end' 2>/dev/null)
+    case "$_RESP" in
+      *"not connected"*|*"Not connected"*|*"Unknown tool"*|*"unknown tool"*|*"No such tool"*|*"failed to connect"*|*"requires authentication"*) DISCOVERY="missing" ;;
+    esac
+    ;;
+esac
+
+# --- Locate repo root（CLAUDE_PROJECT_DIR を優先・A-007。cwd 依存だと別リポへ流れて分母が減る）---
+REPO_ROOT=$(_project_dir)
 LOG_DIR="$REPO_ROOT/.claude/logs"
 mkdir -p "$LOG_DIR" 2>/dev/null || exit 0
 
@@ -127,12 +154,20 @@ jq -nc \
   --arg click_mode "$CLICK_MODE" \
   --arg measure "$MEASURE" \
   --arg measure_host "$MEASURE_HOST" \
+  --arg discovery "$DISCOVERY" \
   '{ts:$ts, tool:$tool, matcher:$matcher, session:$session, file:$file}
    + (if $exit_code == "" then {} else {exit_code:$exit_code} end)
    + (if $action == "" then {} else {action:$action} end)
    + (if $click_mode == "" then {} else {click_mode:$click_mode} end)
    + (if $measure == "" then {} else {measure:$measure} end)
-   + (if $measure_host == "" then {} else {measure_host:$measure_host} end)' \
+   + (if $measure_host == "" then {} else {measure_host:$measure_host} end)
+   + (if $discovery == "" then {} else {discovery:$discovery} end)' \
   >> "$LOG_FILE" 2>/dev/null
+
+if [ -n "$DISCOVERY" ]; then
+  "$(dirname "$0")/_advisory-log.sh" post-tool-log "tool-discovery-$DISCOVERY" tool="$TOOL_NAME" || true
+  jq -nc --arg ctx "[post-tool-log] ${TOOL_NAME} がツールを見つけられない / つながっていない（discovery=${DISCOVERY}）。これは「該当 0 件」ではなく「測れていない」。結果を 0 件と書かず ❓ 不明として扱い、接続・読み込み（ToolSearch の select:）を確かめてから言い直す。" \
+    '{hookSpecificOutput:{hookEventName:"PostToolUse",additionalContext:$ctx}}'
+fi
 
 exit 0

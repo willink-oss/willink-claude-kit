@@ -62,4 +62,4 @@ python3 scripts/eval-harness.py halluc-rate --self-test
 - エンジン本体・全サブコマンド: `scripts/eval-harness.py`
 - 姉妹ゲート（出典充足率・下限）: `skills/knowledge-citation-coverage/SKILL.md`（B02）
 - ハルシネーション教訓ログ: `hallucination-lesson-log`（本バンドル外）
-- 自己申告禁止・決定論ゲート原則: 原則 P1/P2・`docs/incidents.md`
+- 自己申告禁止・決定論ゲート原則: 原則 P1/P2・`docs/harness/incidents.md`

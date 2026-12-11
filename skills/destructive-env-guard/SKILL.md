@@ -35,6 +35,10 @@ description: "破壊/env 変更コマンド（rm -rf・force push・reset --hard
    - `covered` = exit 2（ブロック）/ `gap` = exit 0（素通り）/ `unknown` = それ以外（0 と扱わない）。
    - gap があれば追加候補 grep パターンを印字（**実行しない**）。
    - フック不在/実行不能 → exit 3（gap 0 と誤読しない＝「不明」）。
+   - **deny 列**（P-015・2026-11-10）: `--settings .claude/settings.json`（既定は対象リポのそれ）の `permissions.deny` が同じ canary を塞ぐか（`deny` / `-` / `?`=読めない）。
+     hook はコマンドの**文字列**を読む安全網で、書き方を変えると抜けうる。権限の規則の代わりにはならないので、両方で塞がっているかを見る。
+     consumer に配る最小集合は `bash scripts/destructive-audit.sh --print-deny-example` が印字する（force push・reset --hard・ルートとホームの削除だけ。日常の作業を止める規則は入れない）。
+     deny の規則を settings.json に足すのは権限の変更なので、hook と同じく **適用は人手**。
 2. gap を埋める場合は、印字された候補を土台に **責任者 承認を得てから** 運用担当 が手動で
    `pre-bash-safety.sh` を編集し、`.claude/hooks/test-hooks.sh` に block/pass 両ケースを追加してから配線する
    （フック導入はセルフテスト必須・common-mistakes 準拠）。
@@ -56,5 +60,5 @@ bash scripts/destructive-audit.sh --self-test
 
 - 監査対象フック: `.claude/willink-kit/hooks/pre-bash-safety.sh`（読むだけ・改変しない。旧配置 `.claude/hooks/` は `--hook` で指定）
 - スクリプト: `scripts/destructive-audit.sh`
-- 承認レベル: `docs/principles.md`（Level 3 = self-lockout: 権限/secret/監視/DNS/runtime env）
-- フック導入規約: `docs/incidents.md`（フック導入はセルフテスト必須 / BSD grep 互換）
+- 承認レベル: `docs/harness/principles.md`（Level 3 = self-lockout: 権限/secret/監視/DNS/runtime env）
+- フック導入規約: `docs/harness/incidents.md`（フック導入はセルフテスト必須 / BSD grep 互換）

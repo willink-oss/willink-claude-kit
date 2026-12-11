@@ -21,6 +21,9 @@ description: "プロンプト A/B の 2 スコアセットを同一 eval で採�
 - A/B それぞれ、数値スコアを含む **JSON ファイル**（例: `[0.60, 0.62, 0.58]`、または各要素にスコアを持つ dict のリスト）。
   同一 eval を N 試行走らせた結果のスコア列を渡す想定。
 - `--margin`（既定 0.05）= 決定的とみなす最小平均差。
+- `--noise <file>`（任意・推奨）= **A と同じ設定をもう 1 回回した** スコア列。`|mean(A) − mean(A')|` をノイズ幅とし、margin の下限にする（ノイズより小さい差を勝ちと呼ばない）。
+- `--holdout-a <file>` / `--holdout-b <file>`（任意・推奨）= 調整に使っていない test の分のスコア。**train と test の両方で同じ勝者** の時だけ採用する。train だけ伸びたら不採用。
+- 平均の差（B − A）の 95% 信頼区間を出す（各 2 件以上の時・正規近似）。区間が 0 をまたぐなら勝ちにしない。
 
 ## 実行手順
 
@@ -36,6 +39,8 @@ description: "プロンプト A/B の 2 スコアセットを同一 eval で採�
    - `status=fail` + `winner=tie` → マージン内の僅差。**採用しない**（追加試行 or margin 再検討）。
    - `status=observe` → A/B に数値スコアが無い・ファイル読めず。判定不能（データ不足として扱う）。
    - `metrics`: `mean_a` / `mean_b` / `diff` / `n_a` / `n_b` を確認し、試行数 N が十分かも見る。
+   - `metrics.noise` / `effective_margin`: 実際に使った margin（ノイズ幅との大きい方）。`ci95_b_minus_a`: 差の信頼区間。`test`: holdout の判定。
+   - findings に「train だけ伸びた」があれば、その変更は採用しない（プロンプトを train に合わせ込んだ疑い）。
 4. 採用判断・数値（勝者・diff・margin）を standup またはレビューに記録する。
 
 ## 決定論ゲート（--check 相当・自己申告禁止）
@@ -50,6 +55,9 @@ python3 scripts/eval-harness.py ab-eval --self-test
   - `good` = 明確な差で `pass` かつ `winner=b`
   - `bad`  = 同値なら `fail`（tie）
   - `obs`  = スコア源欠如で `observe`
+  - `noise` = ノイズ幅が差より大きければ `fail`／小さければ `pass`
+  - `ci` = 信頼区間が 0 をまたげば `fail`
+  - `overfit` = train だけ伸びたら `fail`（findings に「train だけ伸びた」）／`holdout` = 両方で勝てば `pass`
 - exit 1 = 実装退行。engine（`scripts/eval-harness.py`）側を修正する。
 
 ## 参照

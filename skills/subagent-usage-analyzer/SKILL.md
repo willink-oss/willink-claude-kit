@@ -1,11 +1,11 @@
 ---
 name: subagent-usage-analyzer
-description: "transcript から Agent（subagent）起動を抽出し、type 別件数と子 tool_use<=2 の過剰起動（過少委譲）を決定論的に集計する。トリガー語彙: subagent 分析, Agent 起動集計, 過剰起動, 過少委譲, subagent usage, サブエージェント乱用, subagent-guidelines 検証"
+description: "transcript から Agent（subagent）起動を抽出し、type 別件数と子 tool_use が 2 以下の過剰起動（過少委譲）を決定論的に集計する。トリガー語彙: subagent 分析, Agent 起動集計, 過剰起動, 過少委譲, subagent usage, サブエージェント乱用, subagent-guidelines 検証"
 ---
 
 # subagent-usage-analyzer（Agent 起動の過剰/過少判定）
 
-> `docs/practices.md`（BP Pattern 2B）の遵守を **文書自己申告でなく transcript 実測**で裏付ける観測 skill。
+> `docs/harness/practices.md`（BP Pattern 2B）の遵守を **文書自己申告でなく transcript 実測**で裏付ける観測 skill。
 > 「単一 Read / 1〜2 回の Grep に Agent を使わない」というルールが守れているかを、
 > 実際の Agent 起動ログから機械集計する（原則 P1 自己申告禁止・決定論ゲート）。
 
@@ -58,6 +58,6 @@ fixture は tempfile に作り実行後に必ず削除する（hermetic・実源
 ## 参照
 
 - 実装: `scripts/agentlog.py`（サブコマンド `subagent`・`run_subagent` / `_analyze_subagents_file`）
-- 判定基準: `docs/practices.md`（✅ Use / ❌ Don't Use・タイプ選択早見表）
+- 判定基準: `docs/harness/practices.md`（✅ Use / ❌ Don't Use・タイプ選択早見表）
 - 姉妹 skill: harness-review（月次 E 項）/ advisory-fire-tally / resident-context-budget（同じ agentlog / 決定論ゲート系列）
 - 設計原則: 原則 P1（自己申告禁止・決定論ゲート）/ ブログ BP Pattern 2B（Let Claude Manage Its Own Context）

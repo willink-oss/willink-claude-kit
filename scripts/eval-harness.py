@@ -403,11 +403,18 @@ def compute_commit_score(messages, min_score):
                 "min", score=score, metrics=metrics, findings=weak)
 
 
+# ⚠️ 2026-11-10 取り込み A-011（運営リポで直した分）: `git log --since 1970-01-01` は黙って 0 件を返す
+#    （git 2.53 実測）。self-test の日付を動かすだけでは関数側は直らず、呼び出し側が epoch を渡すと
+#    compute_commit_score が observe（緩い合格）に化ける。全期間は --since を付けない。epoch 相当は sentinel で弾く。
+_EPOCH_SENTINELS = {"1970-01-01", "1970-01-01T00:00:00", "0", "@0", "epoch"}
+
+
 def _git_messages(since, root):
+    cmd = ["git", "-C", str(root), "log", "--pretty=%s"]
+    if since and str(since).strip() not in _EPOCH_SENTINELS:
+        cmd[4:4] = ["--since", str(since)]
     try:
-        out = subprocess.run(
-            ["git", "-C", str(root), "log", "--since", since, "--pretty=%s"],
-            capture_output=True, text=True)
+        out = subprocess.run(cmd, capture_output=True, text=True)
     except (FileNotFoundError, OSError):
         return None
     if out.returncode != 0:
@@ -637,7 +644,42 @@ def compute_success_rate(dir_path, min_rate):
 # ---------------------------------------------------------------------------
 # 10. ab-eval
 # ---------------------------------------------------------------------------
-def compute_ab_eval(a_path, b_path, margin):
+def _mean_var(xs):
+    m = sum(xs) / len(xs)
+    v = (sum((x - m) ** 2 for x in xs) / (len(xs) - 1)) if len(xs) > 1 else None
+    return m, v
+
+
+def _diff_ci(a, b, z=1.96):
+    """平均の差（b − a）の 95% 信頼区間（正規近似・決定論）。どちらかが 1 件なら None（幅を測れない）。"""
+    (ma, va), (mb, vb) = _mean_var(a), _mean_var(b)
+    if va is None or vb is None:
+        return None
+    se = (va / len(a) + vb / len(b)) ** 0.5
+    d = mb - ma
+    return [round(d - z * se, 4), round(d + z * se, 4)]
+
+
+def _ab_core(a, b, margin):
+    ma, mb = sum(a) / len(a), sum(b) / len(b)
+    diff = abs(ma - mb)
+    winner = "a" if ma > mb else ("b" if mb > ma else "tie")
+    ci = _diff_ci(a, b)
+    ci_ok = ci is None or ci[0] > 0 or ci[1] < 0          # 区間が 0 をまたがない
+    decisive = winner != "tie" and diff >= margin and ci_ok
+    return {"mean_a": round(ma, 4), "mean_b": round(mb, 4), "diff": round(diff, 4),
+            "winner": winner if decisive else "tie", "ci95_b_minus_a": ci, "ci_excludes_0": ci_ok,
+            "n_a": len(a), "n_b": len(b)}
+
+
+def compute_ab_eval(a_path, b_path, margin, noise_path=None, holdout_a=None, holdout_b=None):
+    """A/B の勝者判定。P-011（2026-11-10）で 3 つを足した:
+    - noise_path: A と同じ設定をもう 1 回回したスコア。|mean(A) − mean(A')| をノイズ幅とし、margin の下限にする
+      （ノイズより小さい差を「勝ち」と呼ばない）
+    - 信頼区間: 平均の差の 95% 区間が 0 をまたぐなら勝ちにしない（各 2 件以上の時だけ・1 件なら null）
+    - holdout_a / holdout_b: train と分けた test のスコア。**train と test の両方で同じ勝者**の時だけ採用。
+      train だけ伸びたら不採用（findings に「train だけ伸びた」と書く）
+    """
     da, aerr = _read_json(a_path)
     if aerr:
         return observe("ab-eval", "A {}（{}）".format(aerr, a_path))
@@ -647,19 +689,40 @@ def compute_ab_eval(a_path, b_path, margin):
     a, b = _to_score_list(da), _to_score_list(db)
     if not a or not b:
         return observe("ab-eval", "A/B に数値スコア無")
-    ma, mb = sum(a) / len(a), sum(b) / len(b)
-    diff = abs(ma - mb)
-    winner = "a" if ma > mb else ("b" if mb > ma else "tie")
-    decisive = winner != "tie" and diff >= margin
-    metrics = {"mean_a": round(ma, 4), "mean_b": round(mb, 4),
-               "diff": round(diff, 4), "winner": winner if decisive else "tie",
-               "n_a": len(a), "n_b": len(b)}
+    eff_margin, noise = margin, None
+    if noise_path:
+        dn, nerr = _read_json(noise_path)
+        a2 = _to_score_list(dn) if not nerr else []
+        if not a2:
+            return observe("ab-eval", "ノイズ幅の再実行（--noise）に数値スコア無（{}）".format(noise_path))
+        noise = abs(sum(a) / len(a) - sum(a2) / len(a2))
+        eff_margin = max(margin, noise)
+    metrics = _ab_core(a, b, eff_margin)
+    metrics.update({"margin": margin, "noise": None if noise is None else round(noise, 4),
+                    "effective_margin": round(eff_margin, 4)})
+    findings = []
+    decisive = metrics["winner"] != "tie"
+    if not decisive:
+        findings.append({"error": "within margin or CI crosses 0 (tie)", "diff": metrics["diff"],
+                         "effective_margin": round(eff_margin, 4), "ci95_b_minus_a": metrics["ci95_b_minus_a"]})
+    if holdout_a or holdout_b:
+        if not (holdout_a and holdout_b):
+            return observe("ab-eval", "--holdout-a と --holdout-b は両方要る")
+        ha, herr = _read_json(holdout_a)
+        hb, herr2 = _read_json(holdout_b)
+        ta, tb = (_to_score_list(ha) if not herr else []), (_to_score_list(hb) if not herr2 else [])
+        if not ta or not tb:
+            return observe("ab-eval", "holdout に数値スコア無")
+        test = _ab_core(ta, tb, eff_margin)
+        metrics["test"] = test
+        if decisive and test["winner"] != metrics["winner"]:
+            findings.append({"error": "train だけ伸びた（test で同じ勝者にならない）— 不採用",
+                             "train_winner": metrics["winner"], "test_winner": test["winner"]})
+            decisive = False
     status = "pass" if decisive else "fail"
-    findings = [] if decisive else [{"error": "within margin (tie)",
-                                     "diff": round(diff, 4), "margin": margin}]
-    return mk_report("ab-eval", status, score=diff, threshold=margin,
-                     metrics=metrics, findings=findings,
-                     extra={"winner": winner if decisive else "tie"})
+    winner = metrics["winner"] if decisive else "tie"
+    return mk_report("ab-eval", status, score=metrics["diff"], threshold=eff_margin,
+                     metrics=metrics, findings=findings, extra={"winner": winner})
 
 
 # ---------------------------------------------------------------------------
@@ -790,6 +853,10 @@ def st_commit_score():
             #    固定の過去日付なら「今」に依存しない。
             msgs = _git_messages("1980-01-01", d)
             g = msgs is not None and len(msgs) == 1
+            # A-011: epoch を渡しても 0 件に化けない（全期間として読む）
+            for ep in ("1970-01-01", "@0", None):
+                m2 = _git_messages(ep, d)
+                g = g and m2 is not None and len(m2) == 1
         finally:
             shutil.rmtree(d, ignore_errors=True)
     return ("commit-score", a and b and c and g,
@@ -900,8 +967,26 @@ def st_ab_eval():
         good = a["status"] == "pass" and a["winner"] == "b"
         bad = compute_ab_eval(a_json, b_eq, 0.1)["status"] == "fail"
         obs = compute_ab_eval(a_json, os.path.join(d, "none.json"), 0.1)["status"] == "observe"
-        return ("ab-eval", good and bad and obs,
-                "good={} bad={} obs={}".format(good, bad, obs))
+        # P-011: ノイズ幅が margin より大きければ、その差は勝ちにしない（block）
+        a_rerun = _wj(os.path.join(d, "a2.json"), [0.95, 0.93, 0.97])
+        noise_block = compute_ab_eval(a_json, b_hi, 0.1, noise_path=a_rerun)["status"] == "fail"
+        a_rerun_ok = _wj(os.path.join(d, "a3.json"), [0.51, 0.5, 0.49])
+        noise_pass = compute_ab_eval(a_json, b_hi, 0.1, noise_path=a_rerun_ok)["status"] == "pass"
+        # 信頼区間が 0 をまたぐ（ばらつきが大きい）なら勝ちにしない
+        a_wide = _wj(os.path.join(d, "aw.json"), [0.0, 1.0, 0.0, 1.0])
+        b_wide = _wj(os.path.join(d, "bw.json"), [0.2, 1.0, 0.2, 1.0])
+        ci_block = compute_ab_eval(a_wide, b_wide, 0.05)["status"] == "fail"
+        # holdout: train だけ伸びたら不採用（block）・両方で同じ勝者なら採用（案内した代替手順: test でも勝つ版を作る）
+        t_a = _wj(os.path.join(d, "ta.json"), [0.6, 0.61, 0.59])
+        t_b_lo = _wj(os.path.join(d, "tblo.json"), [0.5, 0.52, 0.48])
+        t_b_hi = _wj(os.path.join(d, "tbhi.json"), [0.9, 0.91, 0.89])
+        r_over = compute_ab_eval(a_json, b_hi, 0.1, holdout_a=t_a, holdout_b=t_b_lo)
+        overfit = r_over["status"] == "fail" and any("train だけ" in f.get("error", "") for f in r_over["findings"])
+        holdout_ok = compute_ab_eval(a_json, b_hi, 0.1, holdout_a=t_a, holdout_b=t_b_hi)["status"] == "pass"
+        ok = good and bad and obs and noise_block and noise_pass and ci_block and overfit and holdout_ok
+        return ("ab-eval", ok,
+                "good={} bad={} obs={} noise={}/{} ci={} overfit={} holdout={}".format(
+                    good, bad, obs, noise_block, noise_pass, ci_block, overfit, holdout_ok))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -982,7 +1067,8 @@ def _dispatch(args):
     if sub == "success-rate":
         return compute_success_rate(args.dir, args.min)
     if sub == "ab-eval":
-        return compute_ab_eval(args.a, args.b, args.margin)
+        return compute_ab_eval(args.a, args.b, args.margin, noise_path=args.noise,
+                               holdout_a=args.holdout_a, holdout_b=args.holdout_b)
     if sub == "review-repro":
         return compute_review_repro(args.sets, args.min_jaccard)
     raise ValueError("unknown subcommand: {}".format(sub))
@@ -1051,6 +1137,9 @@ def build_parser():
     sp.add_argument("--a")
     sp.add_argument("--b")
     sp.add_argument("--margin", type=float, default=0.05)
+    sp.add_argument("--noise", help="A と同じ設定をもう 1 回回したスコア（ノイズ幅を margin の下限にする）")
+    sp.add_argument("--holdout-a", help="A の test（train と分けた）スコア")
+    sp.add_argument("--holdout-b", help="B の test スコア")
     common(sp)
 
     sp = sub.add_parser("review-repro", help="複数 finding セットの Jaccard 再現性")

@@ -1,6 +1,6 @@
 ---
 name: start
-description: "初めて kit を使う人に、導入 → 測る → 決める → 作る → 出す の順序を示し、各段の「終わり」を既存の決定論コマンドの exit code で確かめさせる。/build・/goal-loop・maker-checker-relay・/oneshot・/mvp の使い分けと、/oneshot までに揃える 6 つの材料を含む。トリガー語彙: start, はじめに, 初めて使う, 使い方, どこから始める, getting started, onboarding, オンボーディング, 実装の流れ, oneshot までの手順"
+description: "初めて kit を使う人に、導入 → 測る → 決める → 作る → 出す の順序を示し、各段の「終わり」を既存の決定論コマンドの exit code で確かめさせる。/build・/goal-loop・maker-checker-relay・/oneshot・/mvp の使い分けと、/oneshot までに揃える 6 つの材料を含む（要件定義・設計の完了条件は arch-characteristics）。トリガー語彙: start, はじめに, 初めて使う, 使い方, どこから始める, getting started, onboarding, オンボーディング, 実装の流れ, oneshot までの手順, 受け取った仕様, 仕様の矛盾, 読み替え"
 allowed-tools: Bash, Read, Glob, Grep
 ---
 
@@ -33,6 +33,44 @@ allowed-tools: Bash, Read, Glob, Grep
 作る前に **1 回** `/pulse`。理由は 2 つ:
 - test / lint / typecheck / build の**実コマンド**と CI の required check が分かる。これが後で完了条件（DoD）の材料になる
 - 状態表の `❓` は「測れていない」。0 件・完了と読まない。`/pulse` は一切 mutate しない
+
+## 2.5 受け取った仕様を読む（発注者の文書がある時）
+
+節ごとの実現性のレビューだけでは、**節と節の食い違い**が素通りする。実例では、同じ対象について述べた 4 か所のうち
+1 か所が逆向きで、レビューも実装後の乖離の監査も通り、約 4 週間残った。記録する時に一次の発言を仕様の側へ
+「〜と読む」と読み替え、質問にしなかったことも重なった。
+
+1. **概念ごとの全言及の表を作る** — 要件の対象（並び順・向き・上限・単位・状態の移り方など）ごとに、仕様の全部の節・付録・
+   一次の発言・合意の記録から言及を全部抜き出し、値を並べる。食い違う概念は確認事項（`Q-<数>`）にして発注者に聞く
+2. **読み替えは確認事項に繋ぐ** — 記録に「〜と読む」「〜と解釈する」を書くなら、同じ行に確認事項の ID を書き、答えが出るまで
+   その読みで実装しない
+3. **監査は出典を全部挙げる** — 乖離の監査は「実装 vs 仕様の 1 節」でなく、表の全言及と照らす（1 節に忠実な実装は、
+   仕様の側の矛盾を素通りさせる）
+
+```bash
+python3 skills/start/scripts/spec-reading-check.py mentions --table spec/concepts.json   # 食い違いを解いていない概念で exit 1
+python3 skills/start/scripts/spec-reading-check.py readings --file notes/agreement.md     # 確認事項に繋いでいない読み替えで exit 1
+```
+
+言及が 1 つだけの概念は ❓ と出る（照らす相手が無い。他の節を探したかを確かめる）。概念 0 件・走査 0 ファイルは exit 3。
+
+## 2.6 アーキテクチャ特性に答える（要件定義・設計の完了条件）
+
+作る前に、可用性・回復性・認可など 28 の特性に「どこまで許容するか」を答える（開発標準 §21）。
+**目標の高さは必須でない。答えたこと（考えたこと）が必須。** 答えが揃うまで作る段に進まない。
+
+```bash
+E="${CLAUDE_PLUGIN_ROOT:-.}/scripts/arch-characteristics.py"
+python3 "$E" propose --repo . --write   # 手がかりから下書き（重さは提案だけ・答えは空）
+python3 "$E" check --repo .             # 28 件すべてに答えがあれば exit 0。無い特性を名前と問いつきで出す
+python3 "$E" verify --repo .            # 任意: 書いた確かめ方（run / evidence）を回す。確かめ 0 件は exit 2
+```
+
+1. `propose` の `_proposed_weight` と `_why` は手がかりで、答えではない。**止まってよい時間・失ってよいデータの量・害の大きさ・掛かる法令**はコードから決まらないので、プロダクトの持ち主に聞く（1 回に 1 問・問いは `catalog` の列）
+2. 重いは多くても 3 つ。重いと既定で足りるには `tolerance`（どこまで許容するか）、当てはまらないには `reason` を書く
+3. 持ち主が答えを読んだら `decided_on` に日付を入れ、`check` の exit 0 を確かめてから §3 へ
+
+詳しい手順と確かめ方は `arch-characteristics` skill。
 
 ## 3. 決める（進め方の使い分け）
 

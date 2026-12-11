@@ -6,7 +6,7 @@ description: "goal-loop の帰結ログ群（GOAL MET / CAP REACHED）を集計�
 # タスク成功率トラッキング（B10）
 
 > ゴール到達型ループ（`/goal-loop`・`scripts/goal-loop.sh`）が **決定論ゲート `--check` に到達して停止したか（GOAL MET）**、それとも **試行上限で打ち切ったか（CAP REACHED）** を帰結ログ群から集計し、タスク成功率を機械採点する。
-> `docs/incidents.md`「ゴール到達型ループの停止は決定論ゲートで判定する（自己判定禁止）」の観測側実装。原則 P1（自己申告禁止）/ 原則 P2（試行上限）の効果を実測で可視化する。
+> `docs/harness/incidents.md`「ゴール到達型ループの停止は決定論ゲートで判定する（自己判定禁止）」の観測側実装。原則 P1（自己申告禁止）/ 原則 P2（試行上限）の効果を実測で可視化する。
 > LLM を呼ばず、入力から決定論的にスコアを算出する（同じ入力 → 同じ出力）。engine は `scripts/eval-harness.py` の `success-rate` サブコマンド（実装済）。
 
 ## 目的
@@ -52,7 +52,7 @@ python3 scripts/eval-harness.py success-rate --self-test
 - exit 0 = ゲート緑（good dir=pass / bad dir=fail / 空 dir=observe / 不在 dir=observe の 4 判定が全て正）
 - exit 非0 = ゲート赤（サブコマンド破損 → 実データ集計に使わない）
 
-実データ集計時の合否は、実走出力の `status == "pass"` を機械判定する。空出力・例外は「不明」として扱い、pass と解釈しない（`docs/incidents.md`「空出力 ≠ ゼロ件」）。
+実データ集計時の合否は、実走出力の `status == "pass"` を機械判定する。空出力・例外は「不明」として扱い、pass と解釈しない（`docs/harness/incidents.md`「空出力 ≠ ゼロ件」）。
 
 ## 設計上の注意
 
@@ -66,5 +66,5 @@ python3 scripts/eval-harness.py success-rate --self-test
 - engine: `scripts/eval-harness.py`（`compute_success_rate` / `_scan_outcomes` / self-test `st_success_rate`）・トークン定義 `SUCCESS_TOKENS` / `CAP_TOKENS` / `JSON_SUCCESS` / `JSON_CAP`
 - 全サブ一括 self-test: `python3 scripts/eval-harness.py --self-test`（全11サブ pass で exit0）
 - 帰結の生成側: `scripts/goal-loop.sh` / `/goal-loop`（原則 P2）・`goal-loop-template`（本バンドル外）
-- 決定論ゲート方針: `docs/incidents.md`「ゴール到達型ループの停止は決定論ゲートで判定」・原則 P1/P2
+- 決定論ゲート方針: `docs/harness/incidents.md`「ゴール到達型ループの停止は決定論ゲートで判定」・原則 P1/P2
 - 姉妹 skill: `commit-msg-quality-score` / `eval-dataset-build` / `media-quality-score-gate` — 同 harness の別サブコマンド

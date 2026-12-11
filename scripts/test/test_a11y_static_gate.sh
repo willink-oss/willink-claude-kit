@@ -79,7 +79,10 @@ rm -rf "$tmp"
 # Boundary locks (verbatim): detection only, and it never self-installs into CI.
 assert_contains "$GATE" "DETECTION ONLY" "gate documents that it never edits code"
 assert_contains "$GATE" "Never installs itself into CI" "gate documents that CI wiring stays a human decision"
-assert_not_contains "$GATE" "subprocess" "gate shells out to nothing (no gh/aws/git dependency)"
+# The gate may re-run itself (python) in its self-test, but never calls gh / aws / git.
+assert_not_contains "$GATE" '"gh"' "gate does not call gh"
+assert_not_contains "$GATE" '"aws"' "gate does not call aws"
+assert_not_contains "$GATE" '"git"' "gate does not call git"
 
 # The skill + adoption examples ship with it.
 assert_file_exists "$KIT_ROOT/skills/a11y-static-gate/SKILL.md"

@@ -1,0 +1,68 @@
+{
+  "_comment": "freshness-sweep の台帳のひな形。リポのルートに .freshness.json として写して使う。書いたキーは既定値を置き換える（足し合わせない）。_ で始まるキーは注釈として読み飛ばす。",
+  "doc_globs": [
+    "**/*.md"
+  ],
+  "exclude_globs": [
+    "**/node_modules/**",
+    "**/archive/**",
+    "**/vendor/**",
+    "**/CHANGELOG*.md",
+    "**/fixtures/**",
+    "**/testdata/**"
+  ],
+  "max_age_days": 90,
+  "state_doc_max_age_days": 30,
+  "_wip_comment": "正規表現。名前の語の頭（先頭・区切り - _ . 空白・小文字→大文字・英字と数字の変わり目）から当てる。golden の old のような語の途中は当たらない。backup-strategy.md・api-v2.md のような正当な名前に当たったら keep か、このリスト自体を絞る",
+  "wip_name_patterns": [
+    "handoff",
+    "wip",
+    "draft",
+    "tmp",
+    "scratch",
+    "old",
+    "backup",
+    "-v[0-9]+\\."
+  ],
+  "_retired_terms_comment": "既定は空。退役した道具・古いモデル世代名など、前提にした記述が誤りになった語を足す。why は直す人が読む理由。",
+  "retired_terms": [
+    {
+      "pattern": "\\bclaude-(?:instant|2(?:\\.[01])?)\\b",
+      "why": "退役したモデル世代名。現行のモデル名と、その記述が前提にした挙動を原典で確かめて直す"
+    },
+    {
+      "pattern": "\\bgpt-3\\.5-turbo\\b",
+      "why": "古いモデル世代名。比較や手順の前提が今も成り立つかを確かめて直す"
+    },
+    {
+      "pattern": "\\.travis\\.yml\\b",
+      "why": "退役した CI の設定。今の CI の手順へ書き換える"
+    }
+  ],
+  "date_markers": [
+    "最終更新",
+    "最終確認",
+    "Last updated",
+    "last_verified"
+  ],
+  "unreferenced_exempt_names": [
+    "README",
+    "CLAUDE",
+    "AGENTS",
+    "index",
+    "_index"
+  ],
+  "_keep_comment": "残すと決めたものだけ書く。reason と until は必須（無ければ exit 2）。until は基準日から 730 日以内（遠い期限で黙らせない）。until を過ぎると keep_expired で --check が落ちる。",
+  "keep": [
+    {
+      "path": "docs/HANDOFF.md",
+      "reason": "現行の引き継ぎ 1 本（セッションを跨ぐ作業の入口）。完了したら捨てる",
+      "until": "2027-03-31"
+    },
+    {
+      "path": "docs/decisions/**",
+      "reason": "決定記録は古くて正しい履歴として残す（書き換えず、新しい決定で上書きする）",
+      "until": "2027-12-31"
+    }
+  ]
+}

@@ -68,10 +68,44 @@ run_gate() {
   # $1=name $2=cmd ; グローバル: FINDINGS / GATE_JSON に追記
   local name="$1" cmd="$2" t0 t1 rc
   t0=$(nowms)
-  eval "$cmd" >/dev/null 2>&1; rc=$?
+  # ゲートごとにサブシェル + ROOT へ cd してから実行する（2026-11-10・f-2026-09-14-003）。
+  # 同じシェルで eval すると、TSV の 1 行が `cd functions && …` だと後続ゲートの CWD が漏れ、
+  # 相対パスのゲートが偽陽性で red になる。stdin は /dev/null（TSV を読むループの stdin を食わせない）。
+  # 2026-11-10 L-017: 赤の行に exit と stderr の先頭 1 行を添え、行ごとに時間の上限を置く。
+  #   原因の書かれていない赤は、環境の赤（例: ツールのライセンス未承諾で exit 69）と規約違反の見分けが
+  #   つかず、モデルが環境の赤を直そうとして手数を使う。上限は REVIEW_GATE_TIMEOUT 秒（既定 30）で、
+  #   超えたら exit 124 と「時間切れ」を出す（全行を直列に毎 prompt で回すので、1 行の詰まりで全体を待たせない）。
+  #   python3 が無い環境は従来どおり上限なしで回す（stderr の先頭は取る）。
+  local errf; errf=$(mktemp 2>/dev/null || echo "/tmp/review-gate-err.$$")
+  if command -v python3 >/dev/null 2>&1; then
+    rc=$(ROOT="$ROOT" RG_CMD="$cmd" RG_TO="${REVIEW_GATE_TIMEOUT:-30}" python3 -c '
+import os, signal, subprocess, sys
+to = float(os.environ.get("RG_TO") or 30)
+p = subprocess.Popen(["bash", "-c", "cd \"$ROOT\" && eval \"$RG_CMD\""], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=open(sys.argv[1], "w"), start_new_session=True)
+try:
+    print(p.wait(timeout=to))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    p.wait()
+    print(124)
+' "$errf" 2>/dev/null) || rc=""
+    [ -n "$rc" ] || { ( cd "$ROOT" && eval "$cmd" ) </dev/null >/dev/null 2>"$errf"; rc=$?; }
+  else
+    ( cd "$ROOT" && eval "$cmd" ) </dev/null >/dev/null 2>"$errf"; rc=$?
+  fi
+  local errhead; errhead=$(grep -v '^[[:space:]]*$' "$errf" 2>/dev/null | head -1 | cut -c1-200)
+  rm -f "$errf"
+  local why="exit ${rc}"
+  [ "$rc" -eq 124 ] && why="exit 124・時間切れ（${REVIEW_GATE_TIMEOUT:-30} 秒）"
+  [ -n "$errhead" ] && why="${why}・stderr: ${errhead}"
   t1=$(nowms)
   local ms=$(( t1 - t0 )); [ "$ms" -ge 0 ] || ms=0
   GATE_JSON="${GATE_JSON:+$GATE_JSON,}$(jq -nc --arg n "$name" --argjson e "$rc" --argjson m "$ms" '{name:$n,exit:$e,ms:$m}')"
+  local hint="${3:-red}（${why}）"
   if [ "$rc" -ne 0 ]; then
     local cause; cause=$(classify_red "$name")
     case "$cause" in
@@ -80,13 +114,13 @@ run_gate() {
         FINDINGS="${FINDINGS}${FINDINGS:+$'\n'}- ${name}: ⚠️ **ローカル checkout が古いだけ**（origin/main では緑）。是正不要 — 同期で消える: git pull --rebase origin main"
         ;;
       incoming)
-        FINDINGS="${FINDINGS}${FINDINGS:+$'\n'}- ${name}: ${3:-red}（origin/main は緑 = **あなたの未コミット変更が原因**）"
+        FINDINGS="${FINDINGS}${FINDINGS:+$'\n'}- ${name}: ${hint}（origin/main は緑 = **あなたの未コミット変更が原因**）"
         ;;
       behind-unverified)
-        FINDINGS="${FINDINGS}${FINDINGS:+$'\n'}- ${name}: ${3:-red}（⚠️ checkout が origin/main より遅れています。ローカル固有の可能性 — 同期して再判定）"
+        FINDINGS="${FINDINGS}${FINDINGS:+$'\n'}- ${name}: ${hint}（⚠️ checkout が origin/main より遅れています。ローカル固有の可能性 — 同期して再判定）"
         ;;
       *)
-        FINDINGS="${FINDINGS}${FINDINGS:+$'\n'}- ${name}: ${3:-red}"
+        FINDINGS="${FINDINGS}${FINDINGS:+$'\n'}- ${name}: ${hint}"
         ;;
     esac
     GATE_CAUSE="${GATE_CAUSE:+$GATE_CAUSE,}$(jq -nc --arg n "$name" --arg c "$cause" '{name:$n,cause:$c}')"
@@ -131,7 +165,8 @@ FIND_N=0
 SUITE_T0=$(nowms)
 
 # 設定ファイルの各行を実行する。**ここにゲート名を書かない**。
-while IFS=$'\t' read -r _g_name _g_cmd _g_hint; do
+# 末尾に改行の無い最後の行も読む（`|| [ -n … ]` が無いと最後のゲートが黙って消える）
+while IFS=$'\t' read -r _g_name _g_cmd _g_hint || [ -n "${_g_name:-}" ]; do
   case "$_g_name" in ''|\#*) continue ;; esac
   [ -z "$_g_cmd" ] && continue
   run_gate "$_g_name" "$_g_cmd" "$_g_hint"
@@ -141,6 +176,7 @@ done < "$GATES_FILE"
 if [ -n "$FINDINGS" ]; then
   CTX="🔎 [review-gate] このタスク開始時点で以下の決定論ゲートが red（自己申告禁止・都度是正）:
 ${FINDINGS}
+（exit と stderr の先頭を見て、環境の赤（ツール未導入・ライセンス・時間切れ等）なら規約違反として直そうとせず、環境を直すか人に伝える）
 full suite（media-score / advisory-tally / rule-promotion / ci-required-audit）は /harness-review。ゲート = scripts/*・自己判定でなく --check の exit code で判断（原則 P1/020）。"
   "$(dirname "$0")/_advisory-log.sh" review-gate "red-gate" || true
   jq -nc --arg ctx "$CTX" \

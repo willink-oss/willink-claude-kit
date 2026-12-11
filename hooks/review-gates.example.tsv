@@ -3,4 +3,7 @@
 # `.claude/review-gates.tsv` に置くか、REVIEW_GATES_FILE で指す。
 # ⚠️ **自分のリポに在るゲートだけを書く。** 存在しないコマンドを書くと、
 #    毎回失敗して「赤が常態化」する（赤が当たり前になると他の赤も見落とす）。
+# 赤の行には exit と stderr の先頭 1 行が付く（環境の赤と規約違反を見分けるため）。
+# 1 行の上限は REVIEW_GATE_TIMEOUT 秒（既定 30）。超えると exit 124「時間切れ」。毎 prompt で全行を直列に回すので、
+# 重いゲート（ビルド・全テスト）はここに書かず CI か /harness-review に置く。
 knowledge-index-guard	python3 "$ROOT/engines/regenerate-knowledge-index.py" --check	ナレッジ索引が実体と drift → 再生成してコミットする

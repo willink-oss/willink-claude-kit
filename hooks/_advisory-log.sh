@@ -15,8 +15,13 @@
 #         commit_type=feat lines=812 files=9
 #
 # 出力先:
-#   ADVISORY_LOG_FILE（テスト用の差し替え）> <hooks の 1 つ上>/logs/advisory-fires.jsonl
-#   ログは .claude/logs/（gitignore 済・ローカル）。
+#   ADVISORY_LOG_FILE（テスト用の差し替え）
+#   > $CLAUDE_PROJECT_DIR/.claude/logs/advisory-fires.jsonl（Claude Code から呼ばれた時。集計する
+#     advisory-tally.py / rule-promotion.py が読む場所）
+#   > <hooks の 1 つ上>/logs/advisory-fires.jsonl（CLAUDE_PROJECT_DIR が無い時だけ。git の pre-commit 等）
+#   2026-11-10 L-016: 注釈は .claude/logs/ と書きながら実装は hooks の 1 つ上だけだった。plugin で配ると
+#   そこは plugin のキャッシュで、全プロジェクトの発火が 1 本に混ざり、集計側は 1 行も読めなかった。
+#   ログはローカル（install.sh の .gitignore が logs/ を無視する）。
 #
 # 配線の可視化（**ここが本ファイルの肝**）:
 #   呼ばれた時点で必ずログファイルを作る（発火 0 件でも空ファイルが残る）。
@@ -30,6 +35,10 @@ set -u
 _adv_log_file() {
   if [ -n "${ADVISORY_LOG_FILE:-}" ]; then
     printf '%s' "$ADVISORY_LOG_FILE"
+    return
+  fi
+  if [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ -d "$CLAUDE_PROJECT_DIR" ]; then
+    printf '%s/.claude/logs/advisory-fires.jsonl' "$CLAUDE_PROJECT_DIR"
     return
   fi
   local base

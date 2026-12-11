@@ -42,6 +42,21 @@ description: "記事・ナレッジの主張に対する出典 URL 充足率を�
 
 3. `fail` の場合はスコアを口頭申告で埋めず、**出典を実際に追記して再実行し pass を実測**してから完了とする。
 
+4. **出典が解決するかを確かめる**（M-054・2026-11-10）。本 skill の充足率は出典の**有無**しか見ないので、
+   引用先の節を後から書き換えて「無い節」を指したままの出典も緑になる。ファイル・行・節の参照を実際にたどる:
+
+   ```
+   python3 scripts/citation-resolve.py --file <path.md> --root <参照の起点>
+   ```
+
+   - exit 1 = 無いファイル・行数の外の行・無い見出し・**commit の hash だけの出典**（commit message は書いた人の主張であって裏付けではない）
+   - exit 2 = 参照 0 件か読めない（走査 0 件を合格にしない）
+   - 書いた時点で 1 回、公開の直前にもう 1 回回す（引用先は後から変わる）
+
+5. **記事に載せる再現手順は、貼る前に 1 回そのまま実行する**。直した**後**のコードやコメントから「元の形」を逆算して書かない
+   （実例: 逆算して書いた「元の形」を読者が手元で試すと再現しなかった。決定論のゲートは全部緑で、独立の確かめ役が実際に実行するまで見えなかった）。
+   実行したコマンドと exit code を記事の下書きに残し、確かめ役は自分の手元で同じ手順を回す。
+
 ## 決定論ゲート（--check 相当）
 
 このスキル自体の健全性（エンジンが壊れていないこと）は self-test で機械確認する。self-test は good=pass / bad=fail / none=observe の 3 ケースを hermetic に検証する。
@@ -56,6 +71,7 @@ python3 scripts/eval-harness.py citation-coverage --self-test
 ## 参照
 
 - エンジン本体・全 11 サブコマンド: `scripts/eval-harness.py`
+- 出典の解決（ファイル・行・節）: `scripts/citation-resolve.py`
 - 姉妹ゲート: `style-score`（文体適合）/ `halluc-rate`（unsupported 主張率）/ `standup-novelty`（前版重複）
-- 承認レベル・自己申告禁止の背景: `docs/principles.md`（原則 P3）/ 原則 P1・P2
+- 承認レベル・自己申告禁止の背景: `docs/harness/principles.md`（原則 P3）/ 原則 P1・P2
 - 公開文の文体基準: `<KNOWLEDGE_DIR>/` の style-guide

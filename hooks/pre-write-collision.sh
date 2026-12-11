@@ -58,6 +58,50 @@ if [ "$FILE_PATH" = "__NO_PARSER__" ]; then
   exit 2
 fi
 
+# Codex の apply_patch（2026-11-10 P-035）: file_path が無く、パッチの見出しに編集先が並ぶ。
+#   上書きに当たるのは `*** Add File: <既存の追跡ファイル>` だけ（Update / Delete / Move は差分で、
+#   Claude の Edit と同じく丸ごと消す形ではない）。Add File の 1 本ずつを Write として同じ判定に通す。
+#   見出しが 1 本も無いパッチは従来どおり解析失敗で止める（fail-closed）。
+if [ -z "$FILE_PATH" ] && command -v python3 >/dev/null 2>&1; then
+  SPLIT=$(printf '%s' "$INPUT" | python3 -c '
+import json, os, re, sys
+try:
+    d = json.loads(sys.stdin.read() or "{}")
+except Exception:
+    sys.exit(0)
+ti = d.get("tool_input") or {}
+def strings(x):
+    if isinstance(x, str): yield x
+    elif isinstance(x, dict):
+        for v in x.values(): yield from strings(v)
+    elif isinstance(x, list):
+        for v in x: yield from strings(v)
+text = "\n".join(strings(ti)).replace("\r", "")
+if "*** Begin Patch" not in text:
+    sys.exit(0)
+heads = re.findall(r"^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$", text, re.M)
+if not heads:
+    sys.exit(0)
+base = d.get("cwd") or os.getcwd()
+print("PATCH")
+for kind, p in heads:
+    if kind == "Add File":
+        p = p.strip()
+        p = p if os.path.isabs(p) else os.path.join(base, p)
+        print(json.dumps({"tool_name": "Write", "session_id": d.get("session_id") or "", "tool_input": {"file_path": p}}))
+' 2>/dev/null)
+  if [ "${SPLIT%%$'\n'*}" = "PATCH" ]; then
+    while IFS= read -r _one; do
+      case "$_one" in ''|PATCH) continue ;; esac
+      printf '%s' "$_one" | bash "$0"; _rc=$?
+      [ "$_rc" -eq 0 ] || exit "$_rc"
+    done <<EOF_SPLIT
+$SPLIT
+EOF_SPLIT
+    exit 0
+  fi
+fi
+
 # file_path が取れないのは想定外の入力。security 系 Pre* は fail-closed。
 if [ -z "$FILE_PATH" ]; then
   echo "BLOCKED: pre-write-collision.sh could not parse tool_input.file_path." >&2
@@ -88,14 +132,37 @@ _project_dir() {
 HOOK_REPO="$(_project_dir)"
 # テストが実ログを退避して壊さずに縮退パスを検査できるよう、差し替え口だけ開ける。
 # 既定は従来どおりリポジトリ内のログ。
-LOG_DIR="${CLAUDE_TOOL_LOG_DIR:-${HOOK_REPO}/.claude/logs}"
-TODAY_LOG="${LOG_DIR}/$(date +%Y-%m-%d)-tools.jsonl"
+#
+# ⚠️ 書く側（post-tool-log.sh）は **cwd の git toplevel** の .claude/logs に書く。git worktree の
+#    セッション（subagent を含む）では toplevel = worktree、CLAUDE_PROJECT_DIR = 本体 checkout で
+#    食い違い、同セッションの Read が見つからず「Read すれば解除」が効かなかった
+#    （2026-11-10・f-2026-09-14-001 / f-2026-09-14-003）。読む側は 3 か所を併せて見る:
+#    CLAUDE_PROJECT_DIR / cwd の git toplevel / 対象ファイルの git toplevel。
+#    どこで見つけても「同じ session・同じ file の Read」が要るのは変わらない（判定は緩めない）。
+LOG_DIRS=()
+if [ -n "${CLAUDE_TOOL_LOG_DIR:-}" ]; then
+  LOG_DIRS+=("$CLAUDE_TOOL_LOG_DIR")
+else
+  _add_dir() {
+    [ -n "$1" ] || return 0
+    for _d in ${LOG_DIRS[@]+"${LOG_DIRS[@]}"}; do [ "$_d" = "$1" ] && return 0; done
+    LOG_DIRS+=("$1")
+  }
+  _add_dir "${HOOK_REPO}/.claude/logs"
+  _cwd_top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$_cwd_top" ] && _add_dir "${_cwd_top}/.claude/logs"
+  _file_top="$(git -C "$DIR" rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$_file_top" ] && _add_dir "${_file_top}/.claude/logs"
+fi
+TODAY="$(date +%Y-%m-%d)"
 # セッションが日付をまたぐことがあるので前日も見る
-YEST_LOG="${LOG_DIR}/$(date -u -d '1 day ago' +%Y-%m-%d 2>/dev/null || date -v-1d +%Y-%m-%d 2>/dev/null)-tools.jsonl"
+YEST="$(date -u -d '1 day ago' +%Y-%m-%d 2>/dev/null || date -v-1d +%Y-%m-%d 2>/dev/null)"
 
 LOGS=()
-[ -s "$TODAY_LOG" ] && LOGS+=("$TODAY_LOG")
-[ -s "$YEST_LOG" ] && LOGS+=("$YEST_LOG")
+for LOG_DIR in "${LOG_DIRS[@]}"; do
+  [ -s "${LOG_DIR}/${TODAY}-tools.jsonl" ] && LOGS+=("${LOG_DIR}/${TODAY}-tools.jsonl")
+  [ -s "${LOG_DIR}/${YEST}-tools.jsonl" ] && LOGS+=("${LOG_DIR}/${YEST}-tools.jsonl")
+done
 
 if [ "${#LOGS[@]}" -eq 0 ]; then
   # 「Read していない」ではなく「観測できていない」。黙って通すと偽の緑になるので鳴らす。
