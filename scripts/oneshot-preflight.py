@@ -56,8 +56,11 @@ NOTE_STATUSES = ("delivered", "escalated")
 # oneshot/ 配下のうち、周の判定で「変更」と数えない実行時ファイル（spec.md と oneshot.yaml はハッシュで守る）
 RUNTIME = ("oneshot/state.json", "oneshot/state.json.tmp", "oneshot/.hooks.json", "oneshot/.hooks.json.tmp",
            "oneshot/STOP", "oneshot/plan.md")
-RUNTIME_PREFIX = ("oneshot/.state",)
-EXCLUDE_LINES = ("oneshot/state.json", "oneshot/.hooks.json", "oneshot/.state*", "oneshot/STOP", "oneshot/plan.md", "oneshot/*.tmp")
+# .claude/logs/ はハーネス自身の hook（post-tool-log 等）がツール呼び出しのたびに書く記録。scope に入れようが無く、
+# 数えると /oneshot は 1 周目から必ず escalate する（2026-11-04 通し評価 T07 で 3/3 回実測）
+RUNTIME_PREFIX = ("oneshot/.state", ".claude/logs/")
+EXCLUDE_LINES = ("oneshot/state.json", "oneshot/.hooks.json", "oneshot/.state*", "oneshot/STOP", "oneshot/plan.md", "oneshot/*.tmp",
+                 ".claude/logs/")
 TOKENS_HOW = ("input_tokens + cache_creation_input_tokens + output_tokens の和（cache_read は含めない）。"
               "本体と subagent の transcript・started_at 以降・message.id ごとに 1 回")
 
@@ -86,18 +89,23 @@ def timeout_s():
 def run_cmd(cmd, root):
     """(exit, 出力)。タイムアウトは exit=None。タイムアウトしたら bash の子孫までプロセスグループごと止める
     （bash だけ止めると test runner が裏で走り続け、次の周の結果に混ざる）。"""
-    p = subprocess.Popen(["bash", "-c", cmd], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         text=True, errors="replace", start_new_session=True)
-    try:
-        so, _ = p.communicate(timeout=timeout_s())
-        return p.returncode, so or ""
-    except subprocess.TimeoutExpired:
+    # Python の .pyc は「元ファイルの mtime（秒）と大きさ」でしか古さを見ない。mutate のように同じ長さの書き換えが
+    # 同じ秒に起きると、作業ツリーに残った .pyc が読まれ、壊したのに緑（mutation を見逃す）・戻したのに赤に化ける
+    # （2026-11-04 実測）。判定のコマンドは毎回、空のキャッシュ置き場から読み、作業ツリーに .pyc を書かない。
+    with tempfile.TemporaryDirectory(prefix="oneshot-pyc-") as pyc:
+        env = {**os.environ, "PYTHONPYCACHEPREFIX": pyc, "PYTHONDONTWRITEBYTECODE": "1"}
+        p = subprocess.Popen(["bash", "-c", cmd], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True, errors="replace", start_new_session=True, env=env)
         try:
-            os.killpg(p.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        so, _ = p.communicate()
-        return None, so or ""
+            so, _ = p.communicate(timeout=timeout_s())
+            return p.returncode, so or ""
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            so, _ = p.communicate()
+            return None, so or ""
 
 
 def run_dod(c, root):
@@ -762,7 +770,14 @@ def do_resume(root, accept=None):
 
 
 def do_note(root, a):
-    st = state_or_die(root)
+    st = O.load_state(root)
+    if st is None and a.status == "escalated" and str(a.blocker or "").strip():
+        # 契約の前（Phase −1）で人が要ると分かった時の止まり方。依頼文が 6 問の答えか予算を欠くのに
+        # 「確認なしで」と言われた場合など（SKILL §2-0）。黙って実装に進まず、理由を残して止まる
+        st = {"status": "escalated", "phase": "preflight", "round": 0, "started_at": O.now_iso(),
+              "note": "契約の前に止まった（無人区間には入っていない）"}
+    elif st is None:
+        st = state_or_die(root)
     if a.phase:
         if a.phase not in PHASES:
             out("⛔ phase は %s のどれか（exit 2）" % " / ".join(PHASES))
@@ -810,6 +825,10 @@ def do_note(root, a):
                 why.append("mutation が全部赤でない（未実施を含む）")
             if not st.get("pr"):
                 why.append("PR が無い（--pr）")
+            elif not re.match(r"^https?://\S+$", str(st["pr"])):
+                # 2026-11-04 の e2e: remote の無いリポで「local:<branch>@<sha>（PR ではない）」と書いて delivered に
+                # 抜けた回があった。PR を出せないなら escalated（人が要る理由を blocker に）で止まる
+                why.append("PR が URL でない（%s）— PR を出せないなら escalated で止まる" % str(st["pr"])[:60])
             if not st.get("not_done"):
                 why.append("やらなかったことが 0 件（空なら「見ていない」と同じ・--not-done）")
             pc = protected_changes(root, st)
@@ -862,6 +881,9 @@ CHECK_NEW = ("import sys\nsys.path.insert(0, 'src')\n"
              "ok = mul(3, 4) == 12\nprint('Tests: 1 passed' if ok else 'Tests: 0 passed')\nsys.exit(0 if ok else 1)\n")
 CHECK_OLD = "import sys\nsys.path.insert(0, 'src')\nfrom calc import add\nsys.exit(0 if add(2, 3) == 5 else 1)\n"
 MUT_OK = "python3 -c \"p='src/calc.py';s=open(p).read();open(p,'w').write(s.replace('a * b','a + b'))\""
+# 同じ長さに書き換え、mtime も元に戻す mutate（同じ秒に書き換わった場面を、時刻に頼らず再現する）
+MUT_SAME_STAT = ("python3 -c \"import os;p='src/calc.py';t=os.stat(p).st_mtime_ns;s=open(p).read();"
+                 "open(p,'w').write(s.replace('a * b','a + b'));os.utime(p,ns=(t,t))\"")
 MUT_NOEFF = "python3 -c \"p='src/calc.py';s=open(p).read();open(p,'w').write(s.replace('a ** b','a + b'))\""
 CONTRACT_T = """goal: "calc に mul を足す"
 dod:
@@ -1045,6 +1067,10 @@ def _self_test():
         os.rmdir(os.path.join(R, "docs"))
         rc, o = run(R, "round")
         check("round 代替: scope 外の変更を戻すと通る → exit 0", rc == 0, o)
+        w(R, ".claude/logs/2026-11-04-tools.jsonl", '{"tool": "Bash"}\n')
+        rc, o = run(R, "round")
+        check("round pass : hook が書く .claude/logs/ は scope 外に数えない → exit 0", rc == 0 and ".claude/logs" not in o, o)
+        os.unlink(os.path.join(R, ".claude", "logs", "2026-11-04-tools.jsonl"))
         w(R, "floor.json", '{"floor": 0}\n')
         rc, o = run(R, "round")
         check("round block: gate 設定（floor）を緩める → exit 1", rc == 1 and "floor.json" in o, o)
@@ -1186,6 +1212,10 @@ def _self_test():
         check("note block: 検証した中身を commit していない → exit 1（PR に載る HEAD と違う）",
               rc == 1 and "HEAD" in o, o)
         commit_all(R, "impl")
+        rc, o = run(R, "note", "--status", "delivered", "--pr", "local:feat/mul@abc123（PR ではない）",
+                    "--not-done", "README の更新（scope 外）")
+        check("note block: PR が URL でない → exit 1（PR を出せないなら escalated）",
+              rc == 1 and "URL でない" in o and (O.load_state(R) or {}).get("status") != "delivered", o)
         rc, o = run(R, "note", "--status", "delivered", "--pr", "https://example.invalid/pr/1",
                     "--not-done", "README の更新（scope 外）")
         check("note 代替: 中身を commit し、やらなかったことを書くと delivered → exit 0",
@@ -1199,6 +1229,35 @@ def _self_test():
         check("note 代替: blocker を書くと escalated → exit 0", rc == 0 and (O.load_state(R) or {}).get("status") == "escalated", o)
         rc, o = run(R, "status")
         check("status pass: 1 行の進捗（dod N/M green）", rc == 0 and "dod 3/3 green" in o and "blocker" in o, o)
+        # 契約の前（start の前）に人が要ると分かった時: blocker つきなら escalated で止まれる・blocker 無しや他の status は今までどおり ❓
+        R0 = mkrepo(os.path.join(tmp, "r-pre"))
+        rc, o = run(R0, "note", "--status", "escalated")
+        check("note block: start 前・blocker なしの escalated → exit 2（state を作らない）",
+              rc == 2 and O.load_state(R0) is None, o)
+        rc, o = run(R0, "note", "--phase", "plan", "--text", "x")
+        check("note block: start 前の phase 更新 → exit 2（無人区間に入っていない）", rc == 2 and O.load_state(R0) is None, o)
+        rc, o = run(R0, "note", "--status", "escalated", "--blocker", "依頼文に予算が無い（人が決める）")
+        st0 = O.load_state(R0) or {}
+        check("note 代替: start 前でも blocker つきなら escalated で止まる → exit 0",
+              rc == 0 and st0.get("status") == "escalated" and st0.get("phase") == "escalate" and st0.get("blocker"), o)
+
+        # ── mutate: 作業ツリーに残った .pyc に騙されない（別のリポ）──
+        R3 = mkrepo(os.path.join(tmp, "r3"), mut=MUT_SAME_STAT)
+        w(R3, ".gitignore", "__pycache__/\n")
+        commit_all(R3, "ignore")
+        sh(R3, "git", "checkout", "-q", "-b", "feat/mul")
+        approve(R3)
+        run(R3, "start")
+        w(R3, "src/calc.py", CALC + "\n\ndef mul(a, b):\n    return a * b\n")
+        sh(R3, sys.executable, "-c", "import sys; sys.path.insert(0, 'src'); import calc")   # 人やエージェントが普通に走らせた跡
+        rc, o = run(R3, "round")
+        check("mutate 準備: .pyc が残った作業ツリーで round → exit 0", rc == 0, o)
+        rc, o = run(R3, "mutate")
+        st = O.load_state(R3) or {}
+        check("mutate pass : 同じ長さ・同じ mtime の書き換えでも、残った .pyc を読まずに赤を検出 → exit 0",
+              rc == 0 and [m["result"] for m in st.get("mutation", [])] == ["red"], o)
+        rc, o = run(R3, "round")
+        check("round pass : mutate で戻した後も緑のまま → exit 0", rc == 0, o)
 
         # ── mutate の block / 代替（別のリポ）──
         R2 = mkrepo(os.path.join(tmp, "r2"), mut=MUT_NOEFF)

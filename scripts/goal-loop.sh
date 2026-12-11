@@ -22,6 +22,9 @@
 #   - 決定論的（--check の exit code のみが真実。自己申告で「達成」と書かない）
 #   - fail-safe: --check 自体がエラー(非0)なら「未達」として CONTINUE/CAP に倒す
 #   - 依存は POSIX shell のみ・BSD grep 互換
+#   - 無人で claude -p から回すときの起動の既定（K-035・K-057 は一部＝文書の案内だけ・2026-11-10）は skills/oneshot/SKILL.md §5-4:
+#     手番の終え方の指示は最初の手番から --append-system-prompt で入れる（途中で足さない）・
+#     試行の上限（--max）に加えて --max-budget-usd（平常の 1 周の 4〜8 倍）で費用の上限も持つ
 # =============================================================
 set -uo pipefail
 

@@ -24,7 +24,7 @@ description: "advisory フックの同種 warn 再発回数を集計し、閾値
    - `--recur N` で閾値変更（例: `--recur 3` でより保守的に）
 2. 候補が出たら、月次 `/harness-review` の B 項で以下を検討:
    - H3(BLOCK)フック化: `.claude/hooks/` に fail-closed(exit2)ガードを追加 + `test-hooks.sh` に block/pass 両ケース
-   - ルール昇格: `docs/incidents.md` に 1 行追記（経緯は `<KNOWLEDGE_DIR>/mistake-log-archive.md`）
+   - ルール昇格: `.claude/rules/common-mistakes.md` に 1 行追記（経緯は `<KNOWLEDGE_DIR>/mistake-log-archive.md`）
 3. 昇格したら該当 advisory の過検出率を再観測し、閾値調整の要否を判断
 
 ## 決定論 --check（コマンドと exit の意味）
@@ -42,5 +42,5 @@ fixture は tempfile に作成し実行後に削除する（リポジトリに�
 
 - 入力生成元: `.claude/hooks/post-commit-verify.sh`（advisory-fires.jsonl 追記）
 - 姉妹 skill: A03 advisory-fire-tally（`scripts/advisory-tally.py`・rule 別集計）
-- 昇格先: `docs/incidents.md` / `.claude/hooks/` / `/harness-review`
+- 昇格先: `.claude/rules/common-mistakes.md` / `.claude/hooks/` / `/harness-review`
 - 設計原則: 原則 P1（自己申告禁止・決定論ゲート）

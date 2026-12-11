@@ -4,6 +4,22 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
+## [2.11.0] - 2026-12-11
+
+**Status**: 毎ターン読み込む文脈を減らす仕組みと、念押しの hook の絞り込み。
+
+### Added
+
+- **`scripts/context-budget.py`・skill `token-diet`** — CLAUDE.md と `@` の読み込み・skill の一覧が毎ターンどれだけ載るかを近似のトークンで測り、予算を超えたら止める。
+- **`hooks/pre-bash-trim-output.sh`** — テストやビルドの長い出力を、失敗の行と末尾に絞って返す（終了コードと全文は残す）。使う側が `.claude/token-diet.json` で有効にした時だけ動く。
+- **`hooks/session-end-check.sh`** — セッションの終わりに、commit していない変更と push していない commit を数えて知らせる（止めない）。
+
+### Changed
+
+- **`hooks/pre-status-verify-guard.sh`** — 状態の報告の依頼の時だけ動くように絞り、足す文を 1 行にした。前は「状況・残り・下書き・料金」などの語のどれか 1 つで動き、ほぼ全部の依頼に確かめの手順を足していた。
+- skill の description を短くした（一覧の読み込みを減らす）。
+- `scripts/test/test_a11y_static_gate.sh` — 検査器が `gh`・`aws`・`git` を呼ばないことを見る形にした（self-test で自分自身を子プロセスで起こすのは許す）。
+
 ## [2.10.2] - 2026-10-02
 
 **Status**: 公開用の開発標準に、社内の決定番号が 1 件残っていたのを取り除く。

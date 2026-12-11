@@ -1,0 +1,14 @@
+{
+  "_why": "render-gate.py の基準の見本。参照の色は、公式の配布物で確かめた値（verified: true）と確かめていない値を分けて書く。require から外した項目は測らない（外した理由を PR に書く）",
+  "require": ["contrast", "avoid", "states", "overflow", "tnum"],
+  "contrast": {"text": 4.5, "ui": 3},
+  "brand": {"deep": ["#273E6A"], "light": ["#E6EAF1"]},
+  "avoid": {
+    "min_deep": 12,
+    "min_light": 6,
+    "refs": [
+      {"name": "避けたい他社の主色（見本の値）", "hex": "#0078D4", "verified": false, "source": "どの配布物の何版で確かめたかを書く"}
+    ]
+  },
+  "states": {"colors": {"success": "#1E7F4F", "warning": "#8A5A00", "error": "#B3261E"}, "min_de": 12, "min_hue": 30}
+}

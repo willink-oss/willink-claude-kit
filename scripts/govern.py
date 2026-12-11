@@ -101,27 +101,35 @@ def _significant_terms(text):
 
 
 def _parse_dated_entries(text):
-    """mistake-log の `### YYYY-MM-DD: title` エントリを [{date,title,body}] で返す。
+    """mistake-log の**日付つき見出し**を [{date,title,body}] で返す。
 
-    非日付の `###` セクションはミスとして扱わない（境界としてのみ使用）。
+    ミス 1 件の単位は日付つきの見出し。`### 2026-09-07: …`（時系列の短い記録）と
+    `## 2026-08-14 …`（長文インシデント）の両方を数える。長文インシデント配下の
+    `### 何が起きたか` のような**日付を持たない小見出しは分母に入れない**（見出しの数とミスの件数は違う）。
+    本文は次の「同じか浅い階層の見出し」まで。
+
+    ⚠️ 2026-11-10 取り込み A-011（運営リポで 2026-09-09 に直した分を正本へ戻す）: 初版は
+       `### YYYY-MM-DD:` だけを読み、長文インシデントの `## YYYY-MM-DD` を 1 件も数えていなかった。
+       実測で 45 件中 21 件しか見ず、その半分の corpus で `undistilled: 0` を報告していた。
     """
+    lines = (text or "").split("\n")
+    hdr = re.compile(r"^(#{2,3})\s+(\d{4}-\d{2}-\d{2})[:：]?\s*(.*)$")
+    any_hdr = re.compile(r"^(#{1,6})\s")
     entries = []
-    cur = None
-    hdr = re.compile(r"^###\s+(\d{4}-\d{2}-\d{2}):\s*(.*)$")
-    for ln in (text or "").split("\n"):
+    for i, ln in enumerate(lines):
         m = hdr.match(ln)
-        if m:
-            if cur:
-                entries.append(cur)
-            cur = {"date": m.group(1), "title": m.group(2).strip(), "body": ""}
-        elif cur is not None:
-            if ln.startswith("### "):
-                entries.append(cur)
-                cur = None
-            else:
-                cur["body"] += ln + "\n"
-    if cur:
-        entries.append(cur)
+        if not m:
+            continue
+        level = len(m.group(1))
+        end = len(lines)
+        for j in range(i + 1, len(lines)):
+            hm = any_hdr.match(lines[j])
+            if hm and len(hm.group(1)) <= level:
+                end = j
+                break
+        body = "\n".join(lines[i + 1:end])
+        entries.append({"date": m.group(2), "title": m.group(3).strip(),
+                        "body": body + ("\n" if body else "")})
     return entries
 
 
@@ -412,28 +420,52 @@ def _parse_kpi_table(text):
     return out
 
 
-def _gh_required_checks(timeout=8):
-    """gh 経由で全社の required check 数を best-effort 取得。失敗時 None。"""
-    if not shutil.which("gh"):
+def _http_status(raw):
+    """`gh api -i` の出力の先頭のステータス行から HTTP ステータスを取る。取れなければ None。"""
+    for ln in (raw or "").splitlines():
+        m = re.match(r"^HTTP/[\d.]+\s+(\d{3})", ln.strip())
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _http_body(raw):
+    """`gh api -i` の出力からボディ（ヘッダ後）を取り出す。"""
+    for sep in ("\r\n\r\n", "\n\n"):
+        if sep in (raw or ""):
+            return raw.split(sep, 1)[1]
+    return raw or ""
+
+
+def _gh_required_checks(timeout=8, _runner=None):
+    """gh 経由で、このリポの既定ブランチの required check 数を best-effort 取得。失敗時 None（不明）。
+
+    ⚠️ 2026-11-10 取り込み A-011（運営リポで 2026-08-26 に直した分を正本へ戻す）: 旧実装は
+       protection の取得が非 0 なら一律「required check 0 本」にしていた。gh api は 404（本当に required check が無い）でも
+       401/403（PAT の失効・権限不足）でも非 0 を返すので、トークンが死んだ日に 0 本へ化け、
+       検査は緑のまま通る。`-i` で HTTP ステータスを取り、**404 だけを 0 本**、それ以外は None（不明）にする。
+       分岐はエラー文言でなくステータス行で行う（文言は先方の都合で変わる）。
+    """
+    run = _runner or (lambda argv: subprocess.run(argv, capture_output=True, text=True, timeout=timeout))
+    if _runner is None and not shutil.which("gh"):
         return None
     try:
-        repo = subprocess.run(
-            ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
-            capture_output=True, text=True, timeout=timeout)
-        if repo.returncode != 0 or not repo.stdout.strip():
+        repo = run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
+        if repo.returncode != 0 or not (repo.stdout or "").strip():
             return None
         nwo = repo.stdout.strip()
-        br = subprocess.run(
-            ["gh", "api", "repos/{}".format(nwo), "-q", ".default_branch"],
-            capture_output=True, text=True, timeout=timeout)
-        branch = br.stdout.strip() if br.returncode == 0 else "main"
-        prot = subprocess.run(
-            ["gh", "api",
-             "repos/{}/branches/{}/protection/required_status_checks".format(nwo, branch)],
-            capture_output=True, text=True, timeout=timeout)
-        if prot.returncode != 0:
-            return 0
-        data = json.loads(prot.stdout or "{}")
+        br = run(["gh", "api", "repos/{}".format(nwo), "-q", ".default_branch"])
+        if br.returncode != 0 or not (br.stdout or "").strip():
+            return None  # 既定ブランチを推測しない（main と決め打ちすると別ブランチの 404 を 0 本と読む）
+        branch = br.stdout.strip()
+        prot = run(["gh", "api", "-i",
+                    "repos/{}/branches/{}/protection/required_status_checks".format(nwo, branch)])
+        status = _http_status(prot.stdout)
+        if status == 404:
+            return 0  # 従来の保護に required check が無い（正常系）
+        if status != 200:
+            return None  # 401/403/5xx/ステータス不明 = 読めていない。0 と混ぜない
+        data = json.loads(_http_body(prot.stdout) or "{}")
         return len(data.get("contexts", []) or data.get("checks", []) or [])
     except (subprocess.SubprocessError, OSError, ValueError):
         return None
@@ -818,7 +850,12 @@ def st_distill():
              and not any(f["date"] == "2026-05-02" for f in rep["findings"]))
         rep2 = compute_distill(os.path.join(d, "none.md"), rules)
         b = rep2["status"] == "observe"
-        return ("distill", a and b, "detect={} observe={}".format(a, b))
+        # A-011: 長文インシデントの `## YYYY-MM-DD`（コロン無し）も 1 件に数え、配下の日付の無い
+        # `### 何が起きたか` は分母に入れない
+        ents = _parse_dated_entries(
+            "# log\n## 2026-08-14 座標クリックで公開\n### 何が起きたか\n本文\n### 2026-09-07: 短い記録\nx\n")
+        c = [e["date"] for e in ents] == ["2026-08-14", "2026-09-07"] and "本文" in ents[0]["body"]
+        return ("distill", a and b and c, "detect={} observe={} h2={}".format(a, b, c))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -892,7 +929,25 @@ def st_kpi():
                            os.path.join(d, "no", "doc.md"),
                            os.path.join(d, "no", "hooks"), use_gh=False)
         b = rep2["status"] == "observe"
-        return ("kpi", a and b, "measure={} observe={}".format(a, b))
+
+        # A-011: required check の取得は 404 だけを 0 本、401/403 は不明（None）。0 と混ぜない
+        class _R:
+            def __init__(self, rc, out):
+                self.returncode, self.stdout = rc, out
+
+        def fake(status, body="{}"):
+            def runner(argv):
+                if argv[:3] == ["gh", "repo", "view"]:
+                    return _R(0, "o/r\n")
+                if "-q" in argv and ".default_branch" in argv:
+                    return _R(0, "main\n")
+                return _R(0 if status == 200 else 1, "HTTP/2.0 {} X\nh: v\n\n{}".format(status, body))
+            return runner
+        g = (_gh_required_checks(_runner=fake(404)) == 0
+             and _gh_required_checks(_runner=fake(401)) is None
+             and _gh_required_checks(_runner=fake(403)) is None
+             and _gh_required_checks(_runner=fake(200, '{"contexts":["a","b"]}')) == 2)
+        return ("kpi", a and b and g, "measure={} observe={} gh-status={}".format(a, b, g))
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

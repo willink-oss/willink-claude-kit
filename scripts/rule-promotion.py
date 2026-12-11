@@ -21,6 +21,7 @@
 import argparse
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -162,6 +163,25 @@ def self_test():
         rc = report(missing, 2, as_json=True)
         if rc != 0:
             failures.append(f"missing-log report expected exit0, got {rc}")
+
+        # 本体を子プロセスで起動する（関数だけでなく入口の引数と ADVISORY_LOG_FILE の差替が効くか）
+        env = dict(os.environ, ADVISORY_LOG_FILE=tmp.name)
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), "--json", "--recur", "2"],
+                           capture_output=True, text=True, env=env, check=False)
+        try:
+            out = json.loads(r.stdout)
+        except ValueError:
+            out = {}
+        if r.returncode != 0 or [c.get("warn") for c in out.get("candidates", [])] != ["AAA fat commit"]:
+            failures.append(f"subprocess --json expected exit0 + ['AAA fat commit'], got rc={r.returncode} {r.stdout!r}")
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), "--json", "--recur", "3"],
+                           capture_output=True, text=True, env=env, check=False)
+        try:
+            out = json.loads(r.stdout)
+        except ValueError:
+            out = {"candidates": ["unparsable"]}
+        if r.returncode != 0 or out.get("candidates"):
+            failures.append(f"subprocess --recur 3 expected no candidates, got rc={r.returncode} {r.stdout!r}")
     finally:
         try:
             os.unlink(tmp.name)

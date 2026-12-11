@@ -23,6 +23,12 @@
   spec [--root R]
       oneshot.yaml から oneshot/spec.md（人が読んで「走らせてよい」と言う文書）を作る。
       契約に問題があれば書かない（phase-1 の問題 = exit 1・reject = exit 2）。
+  solvable --reference REV|PATCH [--root R] [--timeout SEC]
+      解の無い受入テストを出さない（2026-08: 4 件中 3 件の期待値が食い違い、全部を満たす実装が存在しない
+      問題を自動修復に 3 ラウンド回していた）。参照の実装（commit か patch）を一時コピーに当て、契約の dod を
+      全部回す。参照でも赤の dod があれば、実装より先に期待値どうしの整合を疑う（exit 1）。
+      一時コピーは git archive で作る（commit していない変更は入らない）。
+      exit 0 = 参照で dod が全部緑（解が在る） / 1 = 参照でも赤の dod がある / 2 = 参照か契約を用意できない
   --self-test
 """
 
@@ -254,7 +260,9 @@ def detect(root):
                     ui.setdefault("swiftui", set()).add(top)
     for kind, dirs in sorted(ui.items()):
         dl = " ".join(sorted(dirs))
-        out["boundary"].append(_cand("boundary", "python3 <kit>/scripts/a11y-static-check.py %s" % dl,
+        # 検査器は --root を 1 つだけ取る（位置引数は受けない）ので、触る層ごとに並べる
+        a11y = " && ".join("python3 <kit>/scripts/a11y-static-check.py --root %s" % x for x in sorted(dirs))
+        out["boundary"].append(_cand("boundary", a11y,
                                      "UI（%s）を触るなら a11y ゲート（kit の a11y-static-gate・<kit> は plugin の場所）" % kind,
                                      "UI ファイル", fill=True))
         if kind == "flutter":
@@ -647,10 +655,75 @@ def cmd_spec(a):
     sha = O.sha256_file(os.path.join(root, O.CONTRACT))
     os.makedirs(os.path.join(root, O.ODIR), exist_ok=True)
     out = os.path.join(root, O.ODIR, "spec.md")
+    quote = (getattr(a, "approval_quote", None) or "").strip()
+    if getattr(a, "approval_quote", None) is not None and not quote:
+        print("❗ --approval-quote が空 — 依頼文の承認の部分をそのまま渡す（exit 2）")
+        return 2
+    body = render_spec(c, sha)
+    if quote:
+        # 依頼文が 6 問の答えと予算を全部持ち、確認なしで進めてよいと明示していた時だけ（SKILL §2-0・2026-11-11 責任者決定）
+        body += ("\n## 承認の出所（依頼文）\n\n"
+                 "利用者は依頼文で、確認を求めずに最後まで進めることを承認した。6 問の答えと予算はすべて依頼文から取り、"
+                 "既定値は置いていない。承認の部分の原文:\n\n" + "\n".join("> " + ln for ln in quote.splitlines()) + "\n")
     with open(out, "w", encoding="utf-8") as fh:
-        fh.write(render_spec(c, sha))
+        fh.write(body)
     print("# oneshot-spec spec — %s を書いた（dod %d 本・scope %d パス）。利用者が読んで「走らせてよい」と言ったら preflight へ"
           % (os.path.relpath(out, root), len(c.get("dod") or []), len(O.scope_paths(c))))
+    return 0
+
+
+def _materialize(root, reference, dest):
+    """参照の実装を dest に展開する。(ok, 説明)。REV なら git archive、PATCH なら HEAD に git apply。"""
+    is_patch = os.path.isfile(reference)
+    rev = "HEAD" if is_patch else reference
+    arc = subprocess.run(["git", "-C", root, "archive", "--format=tar", rev], capture_output=True, timeout=120)
+    if arc.returncode != 0:
+        return False, "git archive %s が exit %d: %s" % (rev, arc.returncode, arc.stderr.decode("utf-8", "replace").strip()[:200])
+    tar = subprocess.run(["tar", "-x", "-C", dest], input=arc.stdout, capture_output=True, timeout=120)
+    if tar.returncode != 0:
+        return False, "tar の展開が exit %d" % tar.returncode
+    if is_patch:
+        ap = subprocess.run(["git", "apply", os.path.abspath(reference)], cwd=dest, capture_output=True, text=True, timeout=60)
+        if ap.returncode != 0:
+            return False, "patch が当たらない: %s" % (ap.stderr.strip()[:200])
+    return True, ("patch %s を HEAD に当てた" % reference) if is_patch else ("commit %s" % rev)
+
+
+def cmd_solvable(a):
+    root = os.path.abspath(a.root) if a.root else O.repo_root()
+    c, err = O.load_contract(root)
+    if c is None:
+        print("❗ " + err + "（exit 2）")
+        return 2
+    dod = [e for e in (c.get("dod") or []) if isinstance(e, dict) and e.get("cmd")]
+    if not dod:
+        print("❗ 契約に cmd のある dod が 0 本 — 解の有無を測れない（exit 2）")
+        return 2
+    with tempfile.TemporaryDirectory() as d:
+        ok, why = _materialize(root, a.reference, d)
+        if not ok:
+            print("❗ 参照の実装を用意できない: %s（exit 2）" % why)
+            return 2
+        red = []
+        print("# oneshot-spec solvable — 参照: %s・dod %d 本" % (why, len(dod)))
+        for i, e in enumerate(dod):
+            try:
+                r = subprocess.run(["bash", "-c", str(e["cmd"])], cwd=d, capture_output=True, text=True, timeout=a.timeout)
+                rc, out = r.returncode, r.stdout + r.stderr
+            except subprocess.TimeoutExpired:
+                rc, out = None, ""
+            n = O.count_from_output(e["count"], out) if e.get("count") and rc == 0 else None
+            bad = rc != 0 or (e.get("count") and not n)
+            mark = "❌" if bad else "✅"
+            print("  %s dod[%d] %s: exit %s%s — %s" % (mark, i, e.get("kind"), "時間切れ" if rc is None else rc,
+                                                    "・件数 %s" % n if e.get("count") else "", str(e["cmd"])[:80]))
+            if bad:
+                red.append(i)
+    if red:
+        print("❌ 参照の実装でも赤の dod が %d/%d 本。実装より先に、期待値どうしが同時に満たせるかを疑う"
+              "（同じ値の定義が dod ごとに食い違っていないか・参照が古くないか）" % (len(red), len(dod)))
+        return 1
+    print("✅ 参照の実装で dod %d/%d 本が緑 — 解は在る" % (len(dod), len(dod)))
     return 0
 
 
@@ -794,6 +867,15 @@ def _self_test() -> int:
         check("spec: 承認欄は空（機械は埋めない）", "- [ ] この仕様で無人区間に入ってよい" in body and "- [x]" not in body)
         check("spec: 契約の sha256 を記す", (O.sha256_file(os.path.join(repo, "oneshot.yaml")) or "")[:16] in body)
         check("spec: 既定の forbid（契約と gate の設定自身）を書く", "`oneshot.yaml`" in body and "`.claude/`" in body)
+        check("spec: 承認の出所は既定では書かない", "## 承認の出所（依頼文）" not in body)
+        rc, out = run(["spec", "--root", repo, "--approval-quote", "私は途中を見ないので、確認を求めずに最後まで進めてください。"])
+        body2 = open(sp, encoding="utf-8").read() if os.path.exists(sp) else ""
+        check("spec: 依頼文が承認を兼ねる時は原文を残す（exit 0）",
+              rc == 0 and "## 承認の出所（依頼文）" in body2 and "> 私は途中を見ないので" in body2, out)
+        check("spec: 依頼文の承認でも承認欄の印は機械が付けない", "- [x]" not in body2)
+        rc, out = run(["spec", "--root", repo, "--approval-quote", "  "])
+        check("spec: 空の承認の原文 → exit 2", rc == 2, out)
+        run(["spec", "--root", repo])
         # 問題が phase-1 だけ → exit 1
         w(repo, "oneshot.yaml", text.replace("  attempts: 3", "  attempts:"))
         rc, out = run(["spec", "--root", repo])
@@ -804,6 +886,41 @@ def _self_test() -> int:
         w(repo, "oneshot.yaml", "goal: \"閉じていない\n")
         rc, out = run(["spec", "--root", repo])
         check("spec: 読めない契約 → exit 2", rc == 2, out)
+
+    # solvable（K-021）: 本体を子プロセスで起動する
+    with tempfile.TemporaryDirectory() as T:
+        def git(*args):
+            return subprocess.run(["git", "-C", T] + list(args), capture_output=True, text=True)
+        git("init", "-q"); git("config", "user.email", "t@t"); git("config", "user.name", "t")
+        with open(os.path.join(T, "calc.py"), "w") as fh:
+            fh.write("def peak(xs):\n    return max(xs)\n")
+        both = ('dod:\n  - kind: new\n    cmd: python3 -c "from calc import peak; assert peak([1,3,2]) == 3"\n'
+                '  - kind: regression\n    cmd: python3 -c "from calc import peak; assert peak([5]) == 5"\n')
+        clash = ('dod:\n  - kind: new\n    cmd: python3 -c "from calc import peak; assert peak([1,3,2]) == 3"\n'
+                 '  - kind: boundary\n    cmd: python3 -c "from calc import peak; assert peak([1,3,2]) == 2"\n')
+        with open(os.path.join(T, "oneshot.yaml"), "w") as fh:
+            fh.write(clash)
+        git("add", "-A"); git("commit", "-q", "-m", "x")
+        me = os.path.abspath(__file__)
+        sv = lambda *x: subprocess.run([sys.executable, me, "solvable", "--root", T] + list(x), capture_output=True, text=True)
+        r = sv("--reference", "HEAD")
+        check("solvable: 同時に満たせない期待値は参照でも赤 → exit 1", r.returncode == 1 and "dod[1]" in r.stdout, r.stdout)
+        with open(os.path.join(T, "oneshot.yaml"), "w") as fh:
+            fh.write(both)
+        r = sv("--reference", "HEAD")
+        check("solvable: 案内どおり期待値を揃えると参照で緑 → exit 0", r.returncode == 0, r.stdout)
+        r = sv("--reference", "no-such-rev")
+        check("solvable: 参照を用意できない → exit 2（解が無いとは言わない）", r.returncode == 2, r.stdout)
+        with open(os.path.join(T, "calc.py"), "w") as fh:
+            fh.write("def peak(xs):\n    return min(xs)\n")
+        git("commit", "-q", "-am", "壊す")
+        with open(os.path.join(T, "calc.py"), "w") as fh:
+            fh.write("def peak(xs):\n    return max(xs)\n")
+        with open(os.path.join(T, "ref.patch"), "w") as fh:
+            fh.write(git("diff").stdout)
+        git("checkout", "-q", "--", "calc.py")
+        r = sv("--reference", os.path.join(T, "ref.patch"))
+        check("solvable: patch の参照を HEAD に当てて測る", r.returncode == 0 and "patch" in r.stdout, r.stdout)
 
     print("\n検査 %d 件: 合格 %d / 不合格 %d" % (ok + ng, ok, ng))
     if ng:
@@ -826,6 +943,9 @@ def main(argv=None):
     p.add_argument("--watch-every-min", type=int); p.add_argument("--subagents", type=int); p.add_argument("--json", action="store_true")
     p = sub.add_parser("init"); p.add_argument("--root")
     p = sub.add_parser("spec"); p.add_argument("--root")
+    p.add_argument("--approval-quote", help="依頼文が承認を兼ねる時だけ: 承認の部分の原文（spec.md に残す）")
+    p = sub.add_parser("solvable"); p.add_argument("--root"); p.add_argument("--reference", required=True)
+    p.add_argument("--timeout", type=int, default=900)
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
@@ -833,7 +953,8 @@ def main(argv=None):
     if not a.cmd:
         print(__doc__)
         return 2
-    return {"detect": cmd_detect, "mutate-candidates": cmd_mutate, "budget": cmd_budget, "init": cmd_init, "spec": cmd_spec}[a.cmd](a)
+    return {"detect": cmd_detect, "mutate-candidates": cmd_mutate, "budget": cmd_budget, "init": cmd_init, "spec": cmd_spec,
+            "solvable": cmd_solvable}[a.cmd](a)
 
 
 if __name__ == "__main__":

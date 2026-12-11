@@ -26,6 +26,8 @@ git log / ナレッジ / routine registry を横断して「ハーネスの効�
   rework            git log 直近N日の revert/同一ファイル再編集（手戻り）検出
   mistake-tags      mistake-log を根本原因キーワードでタグ分類し再発 top
   routine-drift     routines/registry の各 routine の最終 commit を照合し SLA 超過
+  click-mode        ブラウザ操作の押下を「ref で押した / 座標で押した / 未計測」で集計
+                    （post-tool-log.sh の click_mode を読む。--max-coord-ratio R で超過を exit 1）
 
 共通オプション（テスト容易性の上書き引数）:
   --json            機械可読出力
@@ -34,12 +36,14 @@ git log / ナレッジ / routine registry を横断して「ハーネスの効�
   --projects-dir D  ~/.claude/projects の差し替え（複数 jsonl を走査）
   --root DIR        repo ルートの差し替え（git log / registry / mistake-log）
   --days N          rework/routine-drift の遡及日数（既定 30）
+  --max-coord-ratio R  click-mode: 計測済みの押下に占める座標クリックの割合の上限（0〜1）。
+                    超えたら exit 1・計測済み 0 件は exit 2（測れていない・緑にしない）
 
 usage:
   agentlog.py <sub>                    # 人間可読サマリ
   agentlog.py <sub> --json             # JSON
   agentlog.py <sub> --self-test        # そのサブコマンドだけ hermetic 検証（exit0/1）
-  agentlog.py --self-test              # 全 11 サブコマンドを検証（全 pass で exit0）
+  agentlog.py --self-test              # 全 12 サブコマンドを検証（全 pass で exit0）
 """
 
 import glob
@@ -1057,28 +1061,29 @@ MISTAKE_TAG_RULES = [
 
 
 def _parse_mistakes(text):
-    """`### YYYY-MM-DD: ...` の見出しごとに (heading, body) を切り出す。"""
+    """**日付つき見出し**ごとに (heading, body) を切り出す。
+
+    `### YYYY-MM-DD: …`（時系列の短い記録）と `## YYYY-MM-DD …`（長文インシデント）の両方を 1 件に数える。
+    長文インシデント配下の `### 何が起きたか` のような日付の無い小見出しは分母に入れない。
+    ⚠️ 2026-11-10 取り込み A-011（運営リポで 2026-09-09 に直した分）: 初版は `###` だけを読み、
+       45 件中 21 件しか見ずに「再発 top」を半分の corpus で出していた。
+    """
     lines = text.splitlines()
+    head_re = re.compile(r"^(#{2,3})\s+\d{4}-\d{2}-\d{2}")
+    any_re = re.compile(r"^(#{1,6})\s")
     mistakes = []
-    cur_head = None
-    cur_body = []
-    head_re = re.compile(r"^###\s+\d{4}-\d{2}-\d{2}\s*[:：]")
-    for line in lines:
-        if head_re.match(line):
-            if cur_head is not None:
-                mistakes.append((cur_head, "\n".join(cur_body)))
-            cur_head = line.strip()
-            cur_body = []
-        elif cur_head is not None:
-            if line.startswith("## ") or line.startswith("### "):
-                # 別セクション開始 → 現ミス確定
-                mistakes.append((cur_head, "\n".join(cur_body)))
-                cur_head = None
-                cur_body = []
-            else:
-                cur_body.append(line)
-    if cur_head is not None:
-        mistakes.append((cur_head, "\n".join(cur_body)))
+    for i, line in enumerate(lines):
+        m = head_re.match(line)
+        if not m:
+            continue
+        level = len(m.group(1))
+        end = len(lines)
+        for j in range(i + 1, len(lines)):
+            hm = any_re.match(lines[j])
+            if hm and len(hm.group(1)) <= level:
+                end = j
+                break
+        mistakes.append((line.strip(), "\n".join(lines[i + 1:end])))
     return mistakes
 
 
@@ -1154,6 +1159,10 @@ def selftest_mistake_tags():
         fails.append("shell-compat expected 1, got {}".format(r["by_tag"].get("shell-compat")))
     if r["by_tag"].get("unverified-state") != 1:
         fails.append("unverified-state expected 1, got {}".format(r["by_tag"].get("unverified-state")))
+    # A-011: 長文インシデントの `## YYYY-MM-DD` も数え、日付の無い小見出しは数えない
+    r2 = mistake_tags_analyze(text + "\n## 2026-08-14 座標クリックで公開\n### 何が起きたか\n- 本文\n")
+    if r2["mistakes"] != 4:
+        fails.append("## の長文インシデントを含めて 4 件のはず: {}".format(r2["mistakes"]))
     # (b) 源欠如
     d = tempfile.mkdtemp(prefix="agentlog-mt-")
     try:
@@ -1162,6 +1171,125 @@ def selftest_mistake_tags():
             fails.append("missing should be source_ok False")
         if "観測継続" not in render_mistake_tags(empty):
             fails.append("missing render should say 観測継続")
+    finally:
+        _rmtree(d)
+    return fails
+
+
+# ==========================================================================
+# 12. click-mode（2026-11-10 取り込み A-018）
+#   post-tool-log.sh はブラウザの押下ごとに click_mode（ref / coordinate）を記録している
+#   （座標クリック 1 回で、遷移先の同じ座標の不可逆ボタンまで押されて未承認の公開が起きた事故から）。
+#   記録だけで誰も読まない状態だったので集計する。フックはページの中身も URL も見えず
+#   「危険な面での座標クリックだけ」を止める条件が書けないため、ブロックでなく集計（advisory→blocking の判断材料）。
+#   click_mode を持たない押下行（記録を足す前のログ）は「未計測」として別枠にし、座標 0 件と混ぜない。
+# ==========================================================================
+BROWSER_TOOL_SUFFIX = "claude-in-chrome__computer"
+CLICK_ACTIONS = {"left_click", "right_click", "double_click", "triple_click", "left_click_drag"}
+
+
+def click_mode_tally(records):
+    out = {"scanned_rows": 0, "browser_rows": 0, "click_rows": 0,
+           "by_ref": 0, "by_coordinate": 0, "unmeasured": 0}
+    for r in records:
+        out["scanned_rows"] += 1
+        if not str(r.get("tool") or "").endswith(BROWSER_TOOL_SUFFIX):
+            continue
+        out["browser_rows"] += 1
+        if (r.get("action") or "") not in CLICK_ACTIONS:
+            continue
+        out["click_rows"] += 1
+        mode = r.get("click_mode")
+        if mode == "ref":
+            out["by_ref"] += 1
+        elif mode == "coordinate":
+            out["by_coordinate"] += 1
+        else:
+            out["unmeasured"] += 1
+    measured = out["by_ref"] + out["by_coordinate"]
+    out["coord_ratio"] = (out["by_coordinate"] / measured) if measured else None  # 計測 0 は None（0.0 にしない）
+    return out
+
+
+def run_click_mode(opts):
+    files = tool_event_files(opts["log_dir"])
+    events = load_tool_events(opts["log_dir"])
+    r = {"sub": "click-mode", "log_dir": opts["log_dir"], "source_files": len(files),
+         "source_ok": bool(events)}
+    r.update(click_mode_tally(events))
+    lim = opts.get("max_coord_ratio")
+    r["limit"] = lim
+    if lim is None:
+        r["verdict"] = "observe"
+    elif r["coord_ratio"] is None:
+        r["verdict"] = "unmeasured"
+    else:
+        r["verdict"] = "over" if r["coord_ratio"] > lim else "ok"
+    return r
+
+
+def render_click_mode(r):
+    out = ["click-mode — {}".format(r["log_dir"])]
+    if not r["source_ok"]:
+        out.append(_continue_line("tools.jsonl 未生成"))
+    out.append("走査 {} ファイル / {} 行 → ブラウザ操作 {} 行 / うち押下 {} 件".format(
+        r["source_files"], r["scanned_rows"], r["browser_rows"], r["click_rows"]))
+    out.append("押し方: ref {} / 座標 {} / 未計測 {}".format(r["by_ref"], r["by_coordinate"], r["unmeasured"]))
+    if r["coord_ratio"] is None:
+        out.append("❓ 計測済みの押下が 0 件 — 比率は出せない（『座標クリック 0 件』ではない）")
+    else:
+        out.append("座標クリックの割合: {:.1%}（計測済み {} 件が分母）".format(
+            r["coord_ratio"], r["by_ref"] + r["by_coordinate"]))
+    if r["unmeasured"]:
+        out.append("⚠️ {} 件は click_mode が無い（記録を足す前の行）。0 件と読まない".format(r["unmeasured"]))
+    if r["verdict"] == "over":
+        out.append("❌ 上限 {:.1%} を超えた — 外部に届く画面のボタンは find で ref を取ってから ref で押す".format(r["limit"]))
+    elif r["verdict"] == "ok":
+        out.append("✅ 上限 {:.1%} 以内".format(r["limit"]))
+    elif r["verdict"] == "unmeasured":
+        out.append("❓ --max-coord-ratio を判定できない（計測済み 0 件・緑にしない）")
+    return "\n".join(out)
+
+
+def selftest_click_mode():
+    fails = []
+    B = "mcp__claude-in-chrome__computer"
+    d = tempfile.mkdtemp(prefix="agentlog-cm-")
+    try:
+        _write_jsonl(os.path.join(d, "2026-08-15-tools.jsonl"), [
+            {"tool": "Bash"},
+            {"tool": B, "action": "screenshot"},
+            {"tool": B, "action": "left_click", "click_mode": "coordinate"},
+            {"tool": B, "action": "left_click", "click_mode": "ref"},
+            {"tool": B, "action": "left_click", "click_mode": "ref"},
+            {"tool": B, "action": "left_click"},
+        ])
+        r = run_click_mode({"log_dir": d})
+        exp = {"scanned_rows": 6, "browser_rows": 5, "click_rows": 4, "by_ref": 2, "by_coordinate": 1, "unmeasured": 1}
+        got = {k: r[k] for k in exp}
+        if got != exp:
+            fails.append("集計が違う: {}".format(got))
+        if round(r["coord_ratio"], 4) != round(1 / 3, 4):
+            fails.append("割合の分母は計測済みだけ（1/3）: {}".format(r["coord_ratio"]))
+        # block: 上限 0.2 を 1/3 が超える
+        if run_click_mode({"log_dir": d, "max_coord_ratio": 0.2})["verdict"] != "over":
+            fails.append("上限超過を over にしない")
+        # pass: 案内どおり ref で押した記録が増えると上限内（代替手順で通る）
+        _write_jsonl(os.path.join(d, "2026-08-16-tools.jsonl"),
+                     [{"tool": B, "action": "left_click", "click_mode": "ref"}] * 3)
+        if run_click_mode({"log_dir": d, "max_coord_ratio": 0.2})["verdict"] != "ok":
+            fails.append("ref で押した後も over のまま")
+        # 未計測だけ → 判定不能（0.0 と言わない）
+        d2 = os.path.join(d, "old")
+        os.makedirs(d2)
+        _write_jsonl(os.path.join(d2, "2026-08-01-tools.jsonl"), [{"tool": B, "action": "left_click"}])
+        r2 = run_click_mode({"log_dir": d2, "max_coord_ratio": 0.2})
+        if r2["coord_ratio"] is not None or r2["verdict"] != "unmeasured":
+            fails.append("未計測だけなのに判定した: {}".format(r2))
+        # 源欠如
+        empty = run_click_mode({"log_dir": os.path.join(d, "nope")})
+        if empty["source_ok"] is not False or "観測継続" not in render_click_mode(empty):
+            fails.append("源欠如で観測継続と言わない")
     finally:
         _rmtree(d)
     return fails
@@ -1329,10 +1457,12 @@ SUBCOMMANDS = {
     "rework": (run_rework, render_rework, selftest_rework),
     "mistake-tags": (run_mistake_tags, render_mistake_tags, selftest_mistake_tags),
     "routine-drift": (run_routine_drift, render_routine_drift, selftest_routine_drift),
+    "click-mode": (run_click_mode, render_click_mode, selftest_click_mode),
 }
 # 決定論のため self-test は登録順で回す
 SUB_ORDER = ["tool-pattern", "retry", "cost", "denials", "subagent", "context-bloat",
-             "session-hygiene", "unverified-claims", "rework", "mistake-tags", "routine-drift"]
+             "session-hygiene", "unverified-claims", "rework", "mistake-tags", "routine-drift",
+             "click-mode"]
 
 
 def _rmtree(path):
@@ -1345,7 +1475,8 @@ def _rmtree(path):
 # --------------------------------------------------------------------------
 def parse_args(argv):
     opts = {"sub": None, "json": False, "selftest": False, "log_dir": None,
-            "transcript": None, "projects_dir": None, "root": None, "days": 30}
+            "transcript": None, "projects_dir": None, "root": None, "days": 30,
+            "max_coord_ratio": None}
     i, positional = 0, []
     while i < len(argv):
         t = argv[i]
@@ -1363,6 +1494,8 @@ def parse_args(argv):
             i += 1; opts["root"] = argv[i]
         elif t == "--days":
             i += 1; opts["days"] = int(argv[i])
+        elif t == "--max-coord-ratio":
+            i += 1; opts["max_coord_ratio"] = float(argv[i])
         elif t in ("-h", "--help"):
             opts["sub"] = "--help"
         elif t.startswith("--"):
@@ -1441,6 +1574,11 @@ def main(argv):
         sys.stdout.write(json.dumps(result, ensure_ascii=False, default=str) + "\n")
     else:
         sys.stdout.write(render_fn(result) + "\n")
+    # click-mode だけは上限を渡された時に判定する（over=1・判定不能=2）
+    if result.get("verdict") == "over":
+        return 1
+    if result.get("verdict") == "unmeasured":
+        return 2
     return 0
 
 

@@ -25,6 +25,13 @@
 #                          同じファイル内で一度も読んでいない
 #   [zero-denominator]     `wc -l` / `grep -c` で件数を作りながら、その変数を
 #                          **数と比べる分岐が 1 つも無い**（＝0 件が正常系）
+#   [capped-count]         件数を作る行が `head` / `--limit` / `-L 1` 等の取得上限で切っている
+#                          （上限で切った数を総数として報告する・2026-11-10 M-007）
+#   [curl-no-follow]       件数を作る行か HTTP の状態（%{http_code}）を取る行の curl に
+#                          `-L` が無い（301 / 302 を「無い」「死んでいる」と読む・M-007）
+#
+#   [unchecked-subprocess] は 2026-11-10（A-010）に**行単位**へ直した。ファイル単位の判定は
+#   行末の逃げ道 `# silent-zero-ok:` の外にあり、ゲート自身が案内する手順で解除できなかった。
 #
 # 逃げ道（意図的にそう書く場合）:
 #   行末に `# silent-zero-ok: <理由>` を付ける。**理由を書かないと通らない**。
@@ -66,6 +73,11 @@ COUNT = re.compile(r"^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)=\$\(.*(?:wc\s+-l|
 OK = re.compile(r"#\s*silent-zero-ok:\s*\S")
 SUBPROC = re.compile(r"subprocess\.(run|Popen|check_output|call)\s*\(")
 RETCODE = re.compile(r"\breturncode\b|\bcheck=True\b|CalledProcessError")
+# 取得上限: `| head` / `head -n 20` / `--limit 50` / `-L 30`（gh の短い形）/ `per_page=`
+CAP = re.compile(r"\|\s*head\b|\bhead\s+-n?\s*[0-9]|--limit[=\s]|\bgh\b[^|]*\s-L\s*[0-9]|per_page=")
+CURL = re.compile(r"\bcurl\s")
+CURL_FOLLOW = re.compile(r"\s-[A-Za-z]*L[A-Za-z]*\b|--location\b")
+HTTP_CODE = re.compile(r"%\{http_code\}")
 
 
 def considered(var, body):
@@ -118,11 +130,22 @@ for path in sys.argv[1:]:
             out.append("{}:{}:[zero-denominator] `{}` は件数だが数と比べる分岐が "
                        "1 つも無い（走査 0 件が正常系になっている）"
                        .format(path, i, c.group(1)))
+        if c and CAP.search(line):
+            out.append("{}:{}:[capped-count] `{}` は取得上限（head / --limit）で切った数で、"
+                       "総数ではない（上限を外して数えるか、上限と同じ数なら「N 件以上」と出す）"
+                       .format(path, i, c.group(1)))
+        if (not line.lstrip().startswith("#") and CURL.search(line) and not CURL_FOLLOW.search(line)
+                and (c or HTTP_CODE.search(line))):
+            out.append("{}:{}:[curl-no-follow] curl に -L が無い（301 / 302 の先を数えず、"
+                       "転送を「無い」「死んでいる」と読む）".format(path, i))
 
-    if path.endswith(".py") and SUBPROC.search(body) and not RETCODE.search(body):
-        line_no = next((i for i, l in enumerate(lines, 1) if SUBPROC.search(l)), 1)
-        out.append("{}:{}:[unchecked-subprocess] subprocess を呼んでいるが "
-                   "returncode を一度も読んでいない".format(path, line_no))
+    # 行単位で判定する（行末の `# silent-zero-ok:` が効くように・A-010）。
+    # returncode をファイルのどこかで読んでいれば従来どおり通す（判定は緩めない）。
+    if path.endswith(".py") and not RETCODE.search(body):
+        hits = [i for i, l in enumerate(lines, 1) if SUBPROC.search(l) and not OK.search(l)]
+        if hits:
+            out.append("{}:{}:[unchecked-subprocess] subprocess を呼んでいるが "
+                       "returncode を一度も読んでいない".format(path, hits[0]))
 
 for line in out:
     print(line)

@@ -17,7 +17,7 @@ description: "対象リポ/ブランチの CI required status check を読取専
 
 ## Harness KPI
 
-- **CI required check 数 0 → 増**（`docs/principles.md` の KPI 表に沿う）。
+- **CI required check 数 0 → 増**（`docs/harness/principles.md` の KPI 表に沿う）。
   この skill は「未導入リポの検出」でこの KPI を前進させるための観測器。
 
 ## 実行手順
@@ -45,5 +45,5 @@ bash scripts/required-check-audit.sh --self-test
 
 ## 参照
 
-- 承認レベル: `docs/principles.md`（Level 3 = self-lockout）
+- 承認レベル: `docs/harness/principles.md`（Level 3 = self-lockout）
 - スクリプト: `scripts/required-check-audit.sh`

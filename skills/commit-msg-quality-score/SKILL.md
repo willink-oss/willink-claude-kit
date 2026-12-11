@@ -5,7 +5,7 @@ description: "git 範囲の commit メッセージを決定論的に採点し、
 
 # コミットメッセージ品質スコア（B05）
 
-> `docs/incidents.md` の「空虚なコミットメッセージ禁止 — prefix が正しくても『〜を更新』で終わらせない。『なぜ』を書く」を **自己申告でなく機械採点** で enforce する。
+> `docs/harness/incidents.md` の「空虚なコミットメッセージ禁止 — prefix が正しくても『〜を更新』で終わらせない。『なぜ』を書く」を **自己申告でなく機械採点** で enforce する。
 > 原則 P1（自己申告禁止）の評価側実装。LLM を呼ばず、入力から決定論的にスコアを算出する（同じ入力 → 同じ出力）。engine は `scripts/eval-harness.py` の `commit-score` サブコマンド。
 
 ## 目的
@@ -52,5 +52,5 @@ python3 scripts/eval-harness.py commit-score --self-test
 ## 参照
 
 - engine: `scripts/eval-harness.py`（`compute_commit_score` / `score_commit_msg` / `st_commit_score`）
-- ルール本体: `docs/incidents.md`「コミット品質」節
+- ルール本体: `docs/harness/incidents.md`「コミット品質」節
 - 姉妹 skill: `media-quality-score-gate`（記事）/ `standup`（standup-novelty）— 同 harness の別サブコマンド

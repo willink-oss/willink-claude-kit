@@ -56,6 +56,6 @@ python3 scripts/eval-harness.py review-repro --self-test
 
 - エンジン: `scripts/eval-harness.py`（サブコマンド `review-repro` / `compute_review_repro` / helper `jaccard` / self-test `st_review_repro`）
 - 停止プリミティブ: `scripts/goal-loop.sh`（`--check` に本スコアラを渡す）
-- レビュー段: `docs/practices.md`（`/review` 読取専用 Evaluator・Generator-Verifier 分離）
+- レビュー段: `docs/harness/practices.md`（`/review` 読取専用 Evaluator・Generator-Verifier 分離）
 - 姉妹スコアラ: `judge-rubric-vote`（本バンドル外）（複数 vote の合議）・`standup-novelty-score`（本バンドル外）・`skills/eval-regression-guard/`
 - 設計原則: 原則 P1（自己申告禁止・決定論ゲート）

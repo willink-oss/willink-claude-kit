@@ -1,0 +1,40 @@
+{
+  "question": "小さなチームの予約管理は、既製の予約サービスと自前の実装のどちらが向くか",
+  "complexity": "compare",
+  "decision_owner": "依頼者（結論を採る人）",
+  "review_capacity": 2,
+  "out_dir": "research/booking-tool",
+  "workers": [
+    {
+      "id": "saas-pricing",
+      "goal": "既製の予約サービス 3〜5 件について、料金・予約数の上限・解約条件を公式の料金ページから集める",
+      "output_format": "サービスごとの表（料金・上限・解約・出典 URL・確認日）+ 要約 800 字以内",
+      "sources": ["WebSearch", "WebFetch（各社の公式の料金ページ・利用規約）"],
+      "boundaries": "自前の実装の見積もりと利用者の評判は扱わない。出典の無い数値は書かず「要確認」とする",
+      "out_file": "research/booking-tool/saas-pricing.md",
+      "max_tool_calls": 15
+    },
+    {
+      "id": "build-cost",
+      "goal": "自前で作って運用した場合の初期の手間と保守の手間を、公開されている構築事例と技術文書から見積もる",
+      "output_format": "作業項目ごとの時間の幅（下限・上限・根拠）+ 要約 800 字以内",
+      "sources": ["WebSearch", "WebFetch（公開の構築事例・フレームワークの公式ドキュメント）", "Read（手元の既存コード）"],
+      "boundaries": "既製サービスの料金は扱わない（saas-pricing の担当）。コードは書かず、見積もりだけ返す",
+      "out_file": "research/booking-tool/build-cost.md",
+      "max_tool_calls": 12
+    }
+  ],
+  "verify": {
+    "method": "refute",
+    "per_finding": 1
+  },
+  "synthesis": {
+    "owner": "lead",
+    "output": "research/booking-tool/synthesis.md"
+  },
+  "stop": {
+    "max_rounds": 2,
+    "max_minutes": 60,
+    "max_tool_calls_total": 60
+  }
+}

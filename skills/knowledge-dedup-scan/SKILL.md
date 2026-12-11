@@ -1,6 +1,6 @@
 ---
 name: knowledge-dedup-scan
-description: "<KNOWLEDGE_DIR>/*.md の title を正規化して近似重複クラスタを検出し、統合候補を決定論的に提示する。トリガー語彙: ナレッジ重複, knowledge dedup, 重複ナレッジ, ナレッジ統合候補, 近似重複クラスタ, knowledge dedup scan, ナレッジ棚卸し"
+description: "ナレッジのディレクトリの *.md の title を正規化して近似重複クラスタを検出し、統合候補を決定論的に提示する。トリガー語彙: ナレッジ重複, knowledge dedup, 重複ナレッジ, ナレッジ統合候補, 近似重複クラスタ, knowledge dedup scan, ナレッジ棚卸し"
 ---
 
 # knowledge-dedup-scan（ナレッジ近似重複クラスタの検出と統合候補提示）
@@ -68,4 +68,4 @@ python3 scripts/govern.py knowledge-dedup
 - 索引: `<TARGET>/assets/knowledge-base.md` ／ 再生成 `scripts/regenerate-knowledge-index.py`（統合後の broken links: 0 確認）
 - 姉妹スキャン: `skills/knowledge-index-guard/`（索引整合）・`skills/rule-dedup-scan/`（ルール重複）・`skills/memory-distill/`（メモリ索引蒸留）
 - 月次実走: `harness-review`（本バンドル外）（C 項・四半期棚卸し）
-- 設計原則: 原則 P1（自己申告禁止・決定論ゲート）／ `docs/incidents.md`（Counter-Convergence: 要求外追記禁止・ナレッジ重複エントリ禁止）
+- 設計原則: 原則 P1（自己申告禁止・決定論ゲート）／ `docs/harness/incidents.md`（Counter-Convergence: 要求外追記禁止・ナレッジ重複エントリ禁止）

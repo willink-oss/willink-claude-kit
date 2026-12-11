@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "design-tokens/tokens.schema.json",
+  "title": "デザイントークンの定義（1 つの tokens.json から Swift・Kotlin・CSS を作る）",
+  "description": "gen-tokens.py が受ける形。値は直さずに止める（読めない色・px でない長さ・太さに true・名前の重複・色 0 件は exit 3）。テーマは light だけ（夜の表示は 2 段階目・開発標準 §17-3）。contrast は contrast.py が比を計算する組。",
+  "type": "object",
+  "required": ["name", "version", "color", "type", "spacing", "radius", "size", "shadow"],
+  "properties": {
+    "name": {"type": "string"},
+    "version": {"type": ["integer", "string"]},
+    "color": {
+      "type": "object",
+      "required": ["themes", "tokens"],
+      "properties": {
+        "themes": {
+          "description": "最初は light の 1 つだけ。dark を足すと生成器が止める",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "items": {"type": "object", "required": ["id"], "properties": {"id": {"const": "light"}, "name": {"type": "string"}}}
+        },
+        "tokens": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "value", "usage"],
+            "properties": {
+              "name": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "役の名前。値が同じでも役が違えば名前を分ける（accent と accent-fill）"},
+              "value": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+              "usage": {"type": "string", "minLength": 1, "description": "役と、どの地の上で使うか"}
+            }
+          }
+        }
+      }
+    },
+    "contrast": {
+      "description": "機械で比を確かめる組。usage に書いた『〜の上で 4.5:1 以上』をここにも書く（文章の約束のままにしない）",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["fg", "bg", "min"],
+        "properties": {
+          "fg": {"type": "string"},
+          "bg": {"oneOf": [{"type": "string"}, {"type": "array", "minItems": 1, "items": {"type": "string"}}]},
+          "min": {"type": "number", "minimum": 1, "maximum": 21, "description": "文字 4.5・大きな字と部品 3（WCAG 2.2 の 1.4.3・1.4.11）"},
+          "why": {"type": "string"}
+        }
+      }
+    },
+    "type": {
+      "type": "object",
+      "required": ["families", "groups"],
+      "properties": {
+        "families": {"type": "object", "additionalProperties": {"type": "string"}},
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "styles"],
+            "properties": {
+              "name": {"type": "string", "description": "「アプリ」はアプリの型に、「Web」「メール」は CSS のクラスになる"},
+              "family": {"type": "string"},
+              "styles": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name", "fontSize", "lineHeight", "fontWeight"],
+                  "properties": {
+                    "name": {"type": "string"},
+                    "fontSize": {"type": "string", "pattern": "^\\d+(\\.\\d+)?px$"},
+                    "lineHeight": {"type": "number", "minimum": 0.8, "maximum": 3},
+                    "fontWeight": {"enum": [400, 500, 600, 700]},
+                    "letterSpacing": {"type": "string", "pattern": "^-?\\d+(\\.\\d+)?em$"},
+                    "family": {"type": "string"},
+                    "usage": {"type": "string"}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "spacing": {"$ref": "#/$defs/pxTokens"},
+    "radius": {"$ref": "#/$defs/pxTokens"},
+    "size": {"$ref": "#/$defs/pxTokens", "description": "押せる大きさの下限 tap-min（と Android の tap-min-android）が要る"},
+    "shadow": {
+      "type": "object",
+      "required": ["tokens"],
+      "properties": {"tokens": {"type": "array", "items": {"type": "object", "required": ["name", "value"]}}}
+    }
+  },
+  "$defs": {
+    "pxTokens": {
+      "type": "object",
+      "required": ["tokens"],
+      "properties": {
+        "tokens": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "value"],
+            "properties": {"name": {"type": "string"}, "value": {"type": "string", "pattern": "^\\d+(\\.\\d+)?px$"}, "usage": {"type": "string"}}
+          }
+        }
+      }
+    }
+  }
+}

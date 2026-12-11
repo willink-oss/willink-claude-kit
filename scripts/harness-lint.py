@@ -37,7 +37,8 @@
   tool-selection    transcript から直接 Read/Grep で足る Agent 誤用を検出
   hook-alt          fail-closed フックの block メッセージに代替/回避策提示があるか検査
   link-sweep        rules/skills md の内部ファイル参照/相対パスの死活を検査し broken 列挙
-  skill-size        各 SKILL.md の行数を測り過大(既定>150行)skill を分割候補として出す
+  skill-size        各 SKILL.md の行数・本文の文字数・最長の行・description の字数を測り、
+                    過大（既定 >150 行 / >5000 字 / 1 行 >300 字 / description >200 字）を分割候補として出す
 
 共通オプション:
   --json            機械可読出力
@@ -50,6 +51,11 @@
   --projects-dir D  ~/.claude/projects 差し替え（複数 jsonl 走査）
   --days N          cache-churn の遡及日数（既定 30）
   --max-lines N     resident-slim / skill-size の閾値（既定 200 / 150）
+  --max-chars N     skill-size: SKILL.md 本文（frontmatter を除く）の文字数の閾値（既定 5000）
+  --max-line-chars N skill-size: 1 行の文字数の閾値（既定 300）
+  --max-desc N      skill-size: description の文字数の閾値（既定 200）
+  --exclude PAT     skill 系（skill-desc / trigger-dedup / link-sweep / skill-size）で外す skill の
+                    ディレクトリ名（glob・カンマ区切り・繰り返し可）。consumer の自作 skill を外す用
 
 usage:
   harness-lint.py <sub>                 # 人間可読サマリ
@@ -165,6 +171,18 @@ def _norm_tokens(text):
     return set(toks)
 
 
+def _char_bigrams(text):
+    """日本語は空白で切れないので、記号と空白を除いた文字の 2 字ずつの集合で比べる（2026-11-11 通し評価 T08）。"""
+    t = text.lower()
+    t = re.sub(r"^\s*([-*+]|\d+\.)\s+", "", t)
+    t = re.sub(r"[\s`*_#>|\-\[\]()。、，,.:：;；!！?？/\\「」『』]", "", t)
+    return {t[i:i + 2] for i in range(len(t) - 1)}
+
+
+RULE_DUP_BIGRAM = 0.9        # これ以上は同じ趣旨の重複
+RULE_CONFLICT_BIGRAM = 0.4   # ここから重複未満は「同じ話題で書き方か中身が違う」= 言い換えの重複か矛盾の候補（無関係の行は 0.15 未満・2026-11-11 実測）
+
+
 def _jaccard(a, b):
     if not a or not b:
         return 0.0
@@ -258,10 +276,21 @@ def resolve(opts):
             "memory": memory, "hooks": hooks, "claudemd": claudemd}
 
 
-def _skill_files(skills_dir):
+def _skill_files(skills_dir, exclude=None):
+    """skills_dir/*/SKILL.md。exclude はディレクトリ名の glob の並び（--exclude）。
+
+    consumer の自作の skill を kit 由来の skill と同じ基準で数えると、配った物でない skill の指摘で
+    --check が exit 1 になる（2026-11-10 取り込み L-018 ②・consumer の f-2026-09-16-005）。consumer は
+    自作の skill を --exclude で外して kit 由来だけを測る。外した本数は呼び出し側で印字する。
+    """
+    import fnmatch
     if not os.path.isdir(skills_dir):
         return None
-    return sorted(glob.glob(os.path.join(skills_dir, "*", "SKILL.md")))
+    fs = sorted(glob.glob(os.path.join(skills_dir, "*", "SKILL.md")))
+    if exclude:
+        fs = [f for f in fs if not any(fnmatch.fnmatch(os.path.basename(os.path.dirname(f)), pat)
+                                       for pat in exclude)]
+    return fs
 
 
 def _rule_files(rules_dir):
@@ -597,12 +626,17 @@ def _skill_desc_issues(text):
         for w in VAGUE_WORDS:
             if w in desc:
                 issues.append("曖昧語 '{}'".format(w))
+        # 2026-11-26 実測: claude.ai の組織 plugin 同期が `<KNOWLEDGE_DIR>` のような山かっこを
+        # XML タグとして警告し、外して保存した（Claude Code はファイルの全文を読むので気づけない）。
+        # 置き場所の目印は山かっこでなく言葉で書く（例: 「ナレッジのディレクトリ」）。
+        if "<" in desc or ">" in desc:
+            issues.append("description に山かっこ（claude.ai が外して保存する）— 言葉で書く")
     return issues
 
 
 def run_skill_desc(opts):
     p = resolve(opts)
-    skills = _skill_files(p["skills"])
+    skills = _skill_files(p["skills"], opts.get("exclude"))
     if not skills:
         return _observe("skill-desc", "skills dir 無 or SKILL.md 0 件: {}".format(p["skills"]))
     items = []
@@ -613,7 +647,10 @@ def run_skill_desc(opts):
             items.append({"skill": os.path.basename(os.path.dirname(f)), "issues": iss})
     return {"sub": "skill-desc", "target_present": True,
             "violations": len(items), "items": items, "total": len(skills),
-            "summary": "{} skill 中 {} 件に指摘".format(len(skills), len(items))}
+            "excluded": opts.get("exclude") or [],
+            "summary": "{} skill 中 {} 件に指摘{}".format(
+                len(skills), len(items),
+                "（--exclude {} で外した）".format(",".join(opts["exclude"])) if opts.get("exclude") else "")}
 
 
 def render_skill_desc(r):
@@ -641,15 +678,33 @@ def selftest_skill_desc():
         # bad2: 寛容パーサでは読めるが厳密 YAML では落ちる（引用符なしの ': '）
         _write(os.path.join(skills, "bad2", "SKILL.md"),
                "---\nname: bad2\ndescription: 十分な長さの説明。トリガー語彙: foo, bar, baz\n---\n# b2\n")
+        # bad3: description に山かっこ（claude.ai の同期が外して保存する）
+        _write(os.path.join(skills, "bad3", "SKILL.md"),
+               "---\nname: bad3\ndescription: \"<KNOWLEDGE_DIR>/*.md を調べる。トリガー語彙: foo, bar\"\n---\n# b3\n")
+        # good2: 案内どおり言葉に直せば通る（本文の山かっこは問わない）
+        _write(os.path.join(skills, "good2", "SKILL.md"),
+               "---\nname: good2\ndescription: \"ナレッジのディレクトリの *.md を調べる。トリガー語彙: foo, bar\"\n---\n# g2\n`<KNOWLEDGE_DIR>` は本文なら可\n")
         opts = _mkopts(root=d, skills_dir=skills)
         r = run_skill_desc(opts)
-        if r["violations"] != 2:
-            fails.append("(a) 指摘 期待2 実際{}".format(r["violations"]))
+        if r["violations"] != 3:
+            fails.append("(a) 指摘 期待3 実際{}".format(r["violations"]))
+        if "bad3" not in {it["skill"] for it in r["items"]}:
+            fails.append("(a3) description の山かっこを見逃した")
+        if "good2" in {it["skill"] for it in r["items"]}:
+            fails.append("(a3) 言葉に直した description・本文の山かっこを誤検出")
         flagged = {it["skill"] for it in r["items"]}
         if "good" in flagged:
             fails.append("(a) 誤検出（good を指摘）")
         if "bad2" not in flagged or not any("厳密 YAML" in x for it in r["items"] if it["skill"] == "bad2" for x in it["issues"]):
             fails.append("(a2) 厳密 YAML 不可の skill を見逃した（消費側と同じ盲点）")
+        # L-018 ②: consumer の自作 skill を --exclude で外すと、kit 由来だけを数えて指摘が消える
+        # （代替手順で通るケース）。外さなければ従来どおり指摘する（block 側は上の 2 件）
+        r3 = run_skill_desc(_mkopts(root=d, skills_dir=skills, exclude=["bad", "bad2*", "bad3"]))
+        if r3["violations"] != 0 or r3["total"] != 2 or "--exclude" not in r3["summary"]:
+            fails.append("(alt) --exclude で自作 skill を外せない: {}".format(r3["summary"]))
+        r4 = run_skill_desc(_mkopts(root=d, skills_dir=skills, exclude=["nomatch"]))
+        if r4["violations"] != 3:
+            fails.append("(block) 当たらない --exclude で指摘が消えた")
         opts2 = _mkopts(root=d, skills_dir=os.path.join(d, "nope"))
         r2 = run_skill_desc(opts2)
         if r2["target_present"] or r2["violations"] != 0:
@@ -738,7 +793,7 @@ def _extract_triggers(desc):
 
 def run_trigger_dedup(opts):
     p = resolve(opts)
-    skills = _skill_files(p["skills"])
+    skills = _skill_files(p["skills"], opts.get("exclude"))
     if not skills:
         return _observe("trigger-dedup", "skills dir 無 or SKILL.md 0 件")
     owners = {}  # trigger -> set(skill)
@@ -900,17 +955,24 @@ def run_rule_dedup(opts):
     for f in rule_files:
         for b in _bullet_lines(_lines(f) or []):
             rule_bullets.append((os.path.basename(f), b))
-    dups = []
+    dups, conflicts = [], []
     for cf, cb in claude_bullets:
-        ct = _norm_tokens(cb)
+        ct, cg = _norm_tokens(cb), _char_bigrams(cb)
         for rf, rb in rule_bullets:
             j = _jaccard(ct, _norm_tokens(rb))
-            if j >= 0.7:
+            g = _jaccard(cg, _char_bigrams(rb))
+            if j >= 0.7 or g >= RULE_DUP_BIGRAM:
                 dups.append({"claude": cb[:80], "rule_file": rf,
-                             "rule": rb[:80], "jaccard": round(j, 2)})
+                             "rule": rb[:80], "jaccard": round(max(j, g), 2)})
+            elif g >= RULE_CONFLICT_BIGRAM:
+                conflicts.append({"claude": cb[:80], "rule_file": rf,
+                                  "rule": rb[:80], "jaccard": round(g, 2)})
+    # 矛盾の候補は人が読んで決める（機械は「同じ話題で中身が違う」までしか言えない）ので violations に数えない
     return {"sub": "rule-dedup", "target_present": True, "violations": len(dups),
-            "items": dups,
-            "summary": "CLAUDE.md×rules 近似重複 {} 件".format(len(dups))}
+            "items": dups, "conflicts": conflicts,
+            "scanned": {"claude": len(claude_bullets), "rules": len(rule_bullets)},
+            "summary": "CLAUDE.md {} 行 × ルール文書 {} 行を走査・近似重複 {} 件・言い換えか矛盾の候補 {} 件".format(
+                len(claude_bullets), len(rule_bullets), len(dups), len(conflicts))}
 
 
 def render_rule_dedup(r):
@@ -921,6 +983,8 @@ def render_rule_dedup(r):
         out.append("  ~{} [{}] {}".format(it["jaccard"], it["rule_file"], it["rule"]))
     if not r["items"]:
         out.append("  重複なし")
+    for it in (r.get("conflicts") or [])[:20]:
+        out.append("  ⚠ 言い換えか矛盾の候補 ~{} [{}] {} ⇔ {}".format(it["jaccard"], it["rule_file"], it["claude"], it["rule"]))
     return "\n".join(out)
 
 
@@ -936,6 +1000,14 @@ def selftest_rule_dedup():
         r = run_rule_dedup(opts)
         if r["violations"] < 1:
             fails.append("(a) 重複 期待>=1 実際{}".format(r["violations"]))
+        # 日本語の矛盾（空白で切れない文）を候補に挙げ、重複には数えない
+        _write(os.path.join(d, "CLAUDE.md"), "# c\n- commit メッセージは日本語で書く\n- 1 つの PR は 300 行以内にする\n")
+        _write(os.path.join(rules, "cm.md"), "# cm\n- commit メッセージは英語で書く\n- 1 つの PR は 300 行以内にする\n")
+        r3 = run_rule_dedup(opts)
+        if r3["violations"] != 1:
+            fails.append("(c) 日本語の重複 期待1 実際{}".format(r3["violations"]))
+        if len(r3.get("conflicts") or []) != 1:
+            fails.append("(d) 日本語の矛盾の候補 期待1 実際{}".format(len(r3.get("conflicts") or [])))
         opts2 = _mkopts(root=os.path.join(d, "nope"))
         r2 = run_rule_dedup(opts2)
         if r2["target_present"] or r2["violations"] != 0:
@@ -1130,7 +1202,7 @@ def run_link_sweep(opts):
     rf = _rule_files(p["rules"])
     if rf:
         md_files.extend(rf)
-    sk = _skill_files(p["skills"])
+    sk = _skill_files(p["skills"], opts.get("exclude"))
     if sk:
         md_files.extend(sk)
     if not md_files:
@@ -1193,21 +1265,48 @@ def selftest_link_sweep():
 # =============================================================
 def run_skill_size(opts):
     p = resolve(opts)
-    skills = _skill_files(p["skills"])
+    skills = _skill_files(p["skills"], opts.get("exclude"))
     if not skills:
         return _observe("skill-size", "skills dir 無 or SKILL.md 0 件")
+    # 行数だけでは 1 行に詰め込んだ skill（数十行で 6〜7 千字・1 行 867 字）を見逃す
+    # （2026-11-10 取り込み A-023・crew の skill の重複調査で実測）。呼ばれるたびに本文が丸ごと載るので、
+    # 文字数・最長の行・description の字数も測る。どれか 1 つでも超えたら分割候補。
     thresh = opts["max_lines"] if opts["max_lines"] is not None else 150
+    t_chars = opts.get("max_chars") if opts.get("max_chars") is not None else 5000
+    t_line = opts.get("max_line_chars") if opts.get("max_line_chars") is not None else 300
+    t_desc = opts.get("max_desc") if opts.get("max_desc") is not None else 200
     rows = []
     for f in skills:
-        n = len(_lines(f) or [])
+        text = _read(f) or ""
+        lines = _lines(f) or []
+        n = len(lines)
+        body = text
+        if text.startswith("---"):
+            end = text.find("\n---", 3)
+            if end >= 0:
+                body = text[end + 4:]
+        fm = _parse_frontmatter(text) or {}
+        desc = str(fm.get("description") or "")
+        longest = max((len(l.rstrip("\n")) for l in lines), default=0)
+        why = []
+        if n > thresh:
+            why.append("行 {}>{}".format(n, thresh))
+        if len(body) > t_chars:
+            why.append("本文 {}字>{}".format(len(body), t_chars))
+        if longest > t_line:
+            why.append("最長の行 {}字>{}".format(longest, t_line))
+        if len(desc) > t_desc:
+            why.append("description {}字>{}".format(len(desc), t_desc))
         rows.append({"skill": os.path.basename(os.path.dirname(f)), "lines": n,
-                     "over": n > thresh})
-    rows.sort(key=lambda x: x["lines"], reverse=True)
+                     "chars": len(body), "longest_line": longest, "desc_chars": len(desc),
+                     "why": why, "over": bool(why)})
+    rows.sort(key=lambda x: (x["over"], x["chars"], x["lines"]), reverse=True)
     viol = [r for r in rows if r["over"]]
     return {"sub": "skill-size", "target_present": True, "violations": len(viol),
             "items": viol, "rows": rows, "threshold": thresh,
-            "summary": "{} skill / 過大(>{}行) {}".format(
-                len(rows), thresh, len(viol))}
+            "thresholds": {"lines": thresh, "chars": t_chars, "line_chars": t_line, "desc": t_desc},
+            "summary": "{} skill / 過大 {}（>{}行・本文>{}字・1 行>{}字・description>{}字 のどれか）".format(
+                len(rows), len(viol), thresh, t_chars, t_line, t_desc)}
 
 
 def render_skill_size(r):
@@ -1215,8 +1314,8 @@ def render_skill_size(r):
         return r["summary"]
     out = ["[skill-size] {}".format(r["summary"])]
     for row in r["rows"][:10]:
-        mark = "  ⚠ 分割候補" if row["over"] else ""
-        out.append("  {:>4}  {}{}".format(row["lines"], row["skill"], mark))
+        mark = "  ⚠ 分割候補（{}）".format("・".join(row["why"])) if row["over"] else ""
+        out.append("  {:>4}行 {:>6}字  {}{}".format(row["lines"], row["chars"], row["skill"], mark))
     return "\n".join(out)
 
 
@@ -1234,6 +1333,27 @@ def selftest_skill_size():
             fails.append("(a) 過大 期待1 実際{}".format(r["violations"]))
         if r["rows"][0]["skill"] != "big":
             fails.append("(a) ソート不正")
+        # A-023: 行数は小さいが 1 行に詰め込んだ skill（行数 3・本文 6000 字・1 行 900 字）と、
+        # description が長い skill を、行数の閾値の下でも検出する
+        _write(os.path.join(skills, "dense", "SKILL.md"),
+               "---\nname: dense\ndescription: d\n---\n" + ("あ" * 900 + "\n") * 7)
+        _write(os.path.join(skills, "longdesc", "SKILL.md"),
+               "---\nname: longdesc\ndescription: " + "説明" * 150 + "\n---\n# x\n")
+        r = run_skill_size(opts)
+        got = {row["skill"]: row["why"] for row in r["items"]}
+        if not any(w.startswith("本文") for w in got.get("dense", [])) or \
+                not any(w.startswith("最長の行") for w in got.get("dense", [])):
+            fails.append("(a) 詰め込み skill を文字数・最長の行で検出しない: {}".format(got.get("dense")))
+        if not any(w.startswith("description") for w in got.get("longdesc", [])):
+            fails.append("(a) 長い description を検出しない: {}".format(got.get("longdesc")))
+        if "small" in got:
+            fails.append("(pass) 小さい skill を誤って候補にした: {}".format(got["small"]))
+        # 案内どおり閾値を上げる（--max-chars 等）と通る（代替手順で通るケース）
+        opts3 = _mkopts(root=d, skills_dir=skills, max_lines=150, max_chars=100000,
+                        max_line_chars=100000, max_desc=100000)
+        r3 = run_skill_size(opts3)
+        if [x["skill"] for x in r3["items"]] != ["big"]:
+            fails.append("(alt) 閾値を上げても詰め込み skill が残る: {}".format(r3["items"]))
         opts2 = _mkopts(root=d, skills_dir=os.path.join(d, "nope"))
         r2 = run_skill_size(opts2)
         if r2["target_present"] or r2["violations"] != 0:
@@ -1271,7 +1391,8 @@ def _mkopts(**kw):
     opts = {"sub": None, "json": False, "check": False, "selftest": False,
             "root": REPO_ROOT, "rules_dir": None, "skills_dir": None,
             "memory_dir": None, "hooks_dir": None, "transcript": None,
-            "projects_dir": None, "days": 30, "max_lines": None}
+            "projects_dir": None, "days": 30, "max_lines": None,
+            "max_chars": None, "max_line_chars": None, "max_desc": None, "exclude": []}
     opts.update(kw)
     return opts
 
@@ -1305,6 +1426,14 @@ def parse_args(argv):
             i += 1; opts["days"] = int(argv[i])
         elif t == "--max-lines":
             i += 1; opts["max_lines"] = int(argv[i])
+        elif t == "--max-chars":
+            i += 1; opts["max_chars"] = int(argv[i])
+        elif t == "--max-line-chars":
+            i += 1; opts["max_line_chars"] = int(argv[i])
+        elif t == "--max-desc":
+            i += 1; opts["max_desc"] = int(argv[i])
+        elif t == "--exclude":
+            i += 1; opts["exclude"] = opts["exclude"] + [x for x in argv[i].split(",") if x]
         elif t in ("-h", "--help"):
             opts["sub"] = "--help"
         elif t.startswith("--"):

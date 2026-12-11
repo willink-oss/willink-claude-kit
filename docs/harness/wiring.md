@@ -152,11 +152,12 @@ CI が正本を checkout して当てる。consumer に置くのは次の 3 フ�
 | `.claude/settings.json` | `extraKnownMarketplaces.iwillink` + `enabledPlugins["willink-claude-kit@iwillink"]=true`。**inline の hook 登録は書かない**（kit の `hooks/hooks.json` と二重になる） |
 | `scripts/harness-check.sh` | 薄い wrapper。中身は kit の cache か `HARNESS_ROOT` の `consumer-check.sh` |
 | `.githooks/pre-commit` | kit の pre-commit 3 本を cache から呼ぶ resolver（cache が無い端末は ⚠️ で通し、止める場所は CI） |
-| `.claude/harness-targets.json` | fixture をどこに当てるか（`{"fixtures": {"not-wired-values": ["lib"], ...}}`） |
+| `.claude/harness-targets.json` | fixture をどこに当てるか（`{"fixtures": {"not-wired-values": ["lib"], ...}}`）と、正本の profile / adapter の検査を引数ごとに（`{"checks": {"profiles/fe-nextjs/checks/public-env-wiring.py": ["--app", "apps/web", "--build", "apps/web/Dockerfile"]}}`・複数回は引数の配列の配列・引数は consumer の根からの相対） |
 | CI の 1 job | 正本を `HARNESS_READ_PAT`（org secret・read のみ）で `.harness` に checkout → `HARNESS_ROOT=.harness bash scripts/harness-check.sh` |
 
 `consumer-check.sh` は 6 項目（コピー方式が残っていない／kit の hooks.json と block・pass の probe／配線経路 1 本／
-fixture の self-test と実適用／git hook／課題台帳）を分母つきで見て、exit 0 / 1 / 2（測れていない）を返す。
+fixture の self-test と実適用（4b: `checks` に宣言した profile / adapter の検査の self-test と実適用）／git hook／課題台帳）を分母つきで見て、exit 0 / 1 / 2（測れていない）を返す。
+検査器の exit 2 は ❓ のまま全体を exit 2 にする（2026-11-10・f-2026-10-05-002: fixture だけ当てて ✅ なのに profile の検査は exit 1 だった）。
 `install.sh`（コピー方式）は fixture を in-repo で持ちたい consumer のために残すが、新規は plugin 経路にする。
 
 ## plugin として入れた場合の hook（2026-09-10 実測）
@@ -224,3 +225,35 @@ hook は **`CLAUDE_PROJECT_DIR`**（無ければ `git rev-parse --show-toplevel`
 `dirname "$0"` から遡ってリポジトリを推測すると、設定は永久に見つからず、
 ログとスナップショットが全プロジェクトで共有されます。`scripts/test-plugin-hooks.sh` が
 この書き方の再発を止めます。
+
+## Claude 以外のエージェントに見せる経路（2026-11-10）
+
+Codex と Antigravity は `.agents/skills/`、Grok は `.grok/agents/` と `.grok/commands/` だけを見て、`.claude/` も Claude の plugin も読まない。
+consumer で複数のエージェントを使うなら、正本は `.claude/` に 1 つだけ置き、向こうの置き場は機械で作る（skill は相対の symlink・
+Grok の command と agent は写しで、agent は Claude のモデルの行を落とす）。作った後の差（足りない link・行き先の無い link・古い写し）を
+exit 1 で落とす検査を CI か定期の点検に入れる。plugin で配った skill はこの経路に乗らないので、consumer の写しを消す前に、
+Codex から使っている skill があるかを確かめる。
+
+## skill に同梱したスクリプトを CI や定期実行から呼ぶ（2026-11-10）
+
+skill の中のスクリプト（`skills/<名前>/scripts/…`）は、plugin で入れると **plugin のキャッシュ（リポの外）** に置かれます。
+consumer の作業ディレクトリに `.claude/skills/<名前>/scripts/…` は在りません。コピー方式の時代の書き方で CI・定期実行・コマンドが
+このパスを直接実行していると、plugin へ移した日に**黙って届かなくなります**（ファイルが無いだけなので、作り方によっては「0 件」で緑に見えます）。
+
+- **CI からは正本を checkout して、そのパスで呼ぶ**: 上の「CI の 1 job」と同じく正本を `.harness` に取り出し、
+  `python3 .harness/skills/<名前>/scripts/<スクリプト>` のように呼びます。plugin のキャッシュは CI には無いので当てにしません
+- **手元の定期実行・コマンド**は、`HARNESS_ROOT`（正本の checkout）か plugin のキャッシュを解決する薄い wrapper を 1 本置き、
+  そこを通して呼びます。パスを各所に直書きしない
+- 移す前に、consumer の中で `skills/<名前>/scripts/` を参照している所（workflow・定期実行の台帳・コマンドの定義）を全部数え、
+  呼び出し元が 0 件になってから consumer 側の写しを消します。見つからない時は「呼び出し元 0 件」でなく「スクリプトが無い」で落ちる形にします
+- OSS の kit では `skills/` が `skills/` に書き換わります（export の時）。kit の利用者向けの文書には書き換え後のパスを書きます
+
+## 実行面（surface）ごとに届く範囲を先に測る（2026-11-10）
+
+同じアカウントでも、**Web のチャット・クラウドのコード実行・定期実行（routine）では MCP やリポに届く範囲（scope）が別**です。
+ある面で動いた経路が別の面でも動くと仮定して、人に操作（トークンの発行・権限の付与）を頼むと、頼んだ後で「その面では使えない」と分かります
+（トークンを入れる画面がそもそも無い・定期実行は登録したリポの範囲にしか届かない、を人の操作のあとに知った例がある）。
+
+- 新しい面で動かす前に、**その面で 1 回だけ小さく実測**してから人に頼みます（読むだけの呼び出しを 1 回）
+- hook が動くかも面ごとに違います（[`practices.md` §8](practices.md) の「クラウドで動くセッションではフックが動かないことがある」）。
+  届かない面では、合否を CI と手で回すゲートで取ります

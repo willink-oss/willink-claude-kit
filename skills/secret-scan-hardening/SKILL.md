@@ -52,7 +52,7 @@ python3 scripts/secret-scan-audit.py --self-test
 
 ## 参照
 
-- 承認レベル: `docs/principles.md`（harness gate ⊇ policy・self-lockout は Level 3）
+- 承認レベル: `docs/harness/principles.md`（harness gate ⊇ policy・self-lockout は Level 3）
 - 監査対象フック（読むだけ）: `.claude/hooks/pre-commit-quality.sh` の `SECRET_PATTERNS`
 - スクリプト: `scripts/secret-scan-audit.py`
 - フック配線テスト: `.claude/hooks/test-hooks.sh`（追記時に block/pass 両ケースを追加）

@@ -50,4 +50,4 @@ python3 scripts/eval-harness.py dataset-build --self-test
 
 - 実装: `scripts/eval-harness.py`（`compute_dataset_build` / `validate_schema` / self-test `st_dataset_build`）
 - 全サブ一括 self-test: `python3 scripts/eval-harness.py --self-test`（全11サブ pass で exit0）
-- 決定論ゲート方針: `docs/incidents.md`（「ゴール到達型ループの停止は決定論ゲートで判定」）・原則 P1/P2
+- 決定論ゲート方針: `docs/harness/incidents.md`（「ゴール到達型ループの停止は決定論ゲートで判定」）・原則 P1/P2

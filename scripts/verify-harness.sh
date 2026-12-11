@@ -45,11 +45,15 @@ note ""
 MANIFEST="$HOME_DIR/docs/harness/manifest.txt"
 SKILL_FILES=()
 ENGINE_FILES=()
+HOOK_FILES=()
+AGENT_FILES=()
 if [ -f "$MANIFEST" ]; then
   while IFS=$'\t' read -r _kind _path; do
     case "$_kind" in
       skill)  [ -f "$HOME_DIR/$_path" ] && SKILL_FILES+=("$_path") ;;
       engine) [ -f "$HOME_DIR/$_path" ] && ENGINE_FILES+=("$_path") ;;
+      agent)  [ -f "$HOME_DIR/$_path" ] && AGENT_FILES+=("$_path") ;;
+      hook)   case "$(basename "$_path")" in _*) ;; *) [ -f "$HOME_DIR/$_path" ] && HOOK_FILES+=("$_path") ;; esac ;;
     esac
   done < "$MANIFEST"
   [ "${#SKILL_FILES[@]}" -gt 0 ] || fatal "manifest の skill が 0 件 — 検査が成立しない（分母ゼロ）"
@@ -61,9 +65,16 @@ else
     find scripts -maxdepth 1 -type f \( -name '*.py' -o -name '*.sh' \) ! -name '_*' | sort
   )
   [ "${#ENGINE_FILES[@]}" -gt 0 ] || fatal "scripts にエンジンが 0 件 — 検査が成立しない（分母ゼロ）"
+  while IFS= read -r f; do HOOK_FILES+=("$f"); done < <(
+    find core/hooks -maxdepth 1 -type f -name '*.sh' ! -name '_*' 2>/dev/null | sort
+  )
+  while IFS= read -r f; do AGENT_FILES+=("$f"); done < <(
+    find core/agents -maxdepth 1 -type f -name '*.md' 2>/dev/null | sort
+  )
 fi
 N_SKILLS=${#SKILL_FILES[@]}
 N_ENGINES=${#ENGINE_FILES[@]}
+N_HOOKS=${#HOOK_FILES[@]}
 
 command -v python3 >/dev/null 2>&1 || fatal "python3 が見つからない（未導入か PATH 不達）— skip せず異常として停止"
 
@@ -90,6 +101,115 @@ for e in "${ENGINE_FILES[@]}"; do
   if [ "$rc" -eq 0 ]; then ok "$(basename "$e")"; else bad "self-test 失敗 (exit $rc): $e"; fi
 done
 note "  → self-test 実装 ${st_have}/${N_ENGINES} 本"
+note ""
+
+# ---------------------------------------------------------------------------
+# 1b. --self-test を持つ hook の self-test が exit 0 を返す
+#     hook の挙動は CI の test-plugin-hooks.sh も見るが、そちらは配布物に入らない。
+#     止める hook の回帰（例: main への直 push を黙って通し始める）は**買った人の手元でも**
+#     落ちる形にする。self-test を持たない hook は数えるだけ（skip を成功に数えない）。
+#     pre-bash-safety.sh は self-test を持つことを要求する（消されたら検査ごと黙って消えるため）。
+# ---------------------------------------------------------------------------
+REQUIRED_HOOK_SELFTEST="pre-bash-safety.sh"
+note "## 1b. hook self-test（分母 ${N_HOOKS} 本の hook）"
+hk_have=0
+hk_required_seen=0
+hk_required_ok=0
+for h in "${HOOK_FILES[@]}"; do
+  [ "$(basename "$h")" = "$REQUIRED_HOOK_SELFTEST" ] && hk_required_seen=1
+  grep -q -- "--self-test" "$h" 2>/dev/null || continue
+  hk_have=$((hk_have + 1))
+  [ "$(basename "$h")" = "$REQUIRED_HOOK_SELFTEST" ] && hk_required_ok=1
+  bash "$h" --self-test >/dev/null 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ]; then ok "$(basename "$h") --self-test"; else bad "hook self-test 失敗 (exit $rc): $h"; fi
+done
+if [ "$N_HOOKS" -eq 0 ]; then
+  bad "hook が 0 本 — 走査できていない疑い（分母ゼロ）"
+elif [ "$hk_required_seen" -eq 1 ] && [ "$hk_required_ok" -eq 0 ]; then
+  bad "$REQUIRED_HOOK_SELFTEST に --self-test が無い（直 push の回帰を測れない）"
+fi
+note "  → self-test 実装 ${hk_have}/${N_HOOKS} 本（無い hook は CI の test-plugin-hooks.sh が挙動を見る）"
+note ""
+
+# ---------------------------------------------------------------------------
+# 1b2. skill が同梱する道具（<skill>/scripts/*.py|*.sh）の self-test が exit 0 を返す
+#      SKILL.md が「--self-test を回す」と書く道具を、**買った人の手元でも**回す
+#      （2026-11-10・design-tokens などが宣言だけで verify に配線されていなかった）。
+#      走査は呼び出し側が解決した SKILL_FILES の dir から引く（export 先の layout でも同じ）。
+#      --self-test を持たない道具は engine と同じく不合格（skip を成功に数えない）。
+# ---------------------------------------------------------------------------
+SKILL_TOOL_FILES=()
+for s in "${SKILL_FILES[@]}"; do
+  sd="$(dirname "$s")/scripts"
+  [ -d "$sd" ] || continue
+  while IFS= read -r f; do SKILL_TOOL_FILES+=("$f"); done < <(
+    find "$sd" -maxdepth 1 -type f \( -name '*.py' -o -name '*.sh' \) ! -name '_*' | sort
+  )
+done
+N_SKILL_TOOLS=${#SKILL_TOOL_FILES[@]}
+note "## 1b2. skill 同梱の道具の self-test（分母 ${N_SKILL_TOOLS} 本）"
+stt_have=0
+for t in ${SKILL_TOOL_FILES[@]+"${SKILL_TOOL_FILES[@]}"}; do
+  if ! grep -q -- "--self-test" "$t" 2>/dev/null; then
+    bad "self-test 未実装: $t（skip は成功ではない）"
+    continue
+  fi
+  stt_have=$((stt_have + 1))
+  case "$t" in
+    *.py) python3 "$t" --self-test >/dev/null 2>&1 ;;
+    *)    bash    "$t" --self-test >/dev/null 2>&1 ;;
+  esac
+  rc=$?
+  if [ "$rc" -eq 0 ]; then ok "$t --self-test"; else bad "skill の道具の self-test 失敗 (exit $rc): $t"; fi
+done
+note "  → self-test 実装 ${stt_have}/${N_SKILL_TOOLS} 本"
+note ""
+
+# ---------------------------------------------------------------------------
+# 1c. 同梱の agent は道具を明示し、編集の道具を持たない
+#     検証役が自分で直して「直った」と言えないこと、調べ役が書き換えないことを、
+#     説明文でなく frontmatter の tools で守る。tools を書かないと全部の道具を継ぐので、それも違反にする。
+# ---------------------------------------------------------------------------
+N_AGENTS=${#AGENT_FILES[@]}
+note "## 1c. agent の道具と深さ（分母 ${N_AGENTS} 本）"
+fm_val() { awk -v k="$2" 'NR==1&&/^---$/{f=1;next} f&&/^---$/{exit} f&&index($0,k":")==1{sub("^"k":[[:space:]]*","");print;exit}' "$1"; }
+for a in "${AGENT_FILES[@]}"; do
+  tools_line=$(awk 'NR==1&&/^---$/{f=1;next} f&&/^---$/{exit} f&&/^tools:/{print}' "$a")
+  if [ -z "$tools_line" ]; then
+    bad "agent の tools が未指定（全部の道具を継ぐ）: $a"
+  elif printf '%s' "$tools_line" | grep -qE '\b(Write|Edit|MultiEdit|NotebookEdit)\b'; then
+    bad "agent が編集の道具を持つ: $a（$tools_line）"
+  else
+    ok "$(basename "$a") — $tools_line"
+  fi
+  # 1c-2. 役ごとの深さを frontmatter で明示する（2026-11-10・X-003）。
+  #   effort を書かないと親の値を継ぎ、モデルを替えた時に作業の深さが黙って変わる
+  #   （Opus 5.5 の既定は medium）。値の範囲は Claude Code 2.1.322 の agent の解析部と同じ:
+  #   effort = low|medium|high|xhigh|max か整数・maxTurns = 正の整数・autoCompactWindow = 100000〜1000000 の整数。
+  #   範囲外は CLI が警告を出して無視するだけなので、ここで止める（黙って効いていない設定を残さない）。
+  a_model=$(fm_val "$a" model); a_eff=$(fm_val "$a" effort); a_mt=$(fm_val "$a" maxTurns); a_acw=$(fm_val "$a" autoCompactWindow)
+  a_err=""
+  [ -n "$a_model" ] || a_err="${a_err} model が未指定（親のモデルを継ぐ）;"
+  if [ -z "$a_eff" ]; then
+    a_err="${a_err} effort が未指定（親の値を継ぐ）;"
+  elif ! printf '%s' "$a_eff" | grep -qE '^(low|medium|high|xhigh|max|[0-9]+)$'; then
+    a_err="${a_err} effort '${a_eff}' は low|medium|high|xhigh|max か整数でない;"
+  fi
+  if [ -n "$a_mt" ] && ! printf '%s' "$a_mt" | grep -qE '^[1-9][0-9]*$'; then
+    a_err="${a_err} maxTurns '${a_mt}' が正の整数でない;"
+  fi
+  if [ -n "$a_acw" ]; then
+    if ! printf '%s' "$a_acw" | grep -qE '^[0-9]+$' || [ "$a_acw" -lt 100000 ] || [ "$a_acw" -gt 1000000 ]; then
+      a_err="${a_err} autoCompactWindow '${a_acw}' が 100000〜1000000 の整数でない（CLI は警告して無視する）;"
+    fi
+  fi
+  if [ -n "$a_err" ]; then
+    bad "agent の frontmatter: $a —${a_err}"
+  else
+    ok "$(basename "$a") — model: ${a_model} / effort: ${a_eff}${a_mt:+ / maxTurns: $a_mt}${a_acw:+ / autoCompactWindow: $a_acw}"
+  fi
+done
 note ""
 
 # ---------------------------------------------------------------------------

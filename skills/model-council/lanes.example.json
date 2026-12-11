@@ -1,0 +1,69 @@
+{
+  "_why": "model-council の lane 設定の例。手元に写して --lanes で渡す。ホスト名・ユーザのホームは書かない（手元の Ollama は loopback）。external は省略できない（書き忘れを手元と読むと、顧客名入りのブリーフが外へ出る）。prompt_via=arg の lane は argv のどこか 1 か所に {prompt} を置く。 budget.max_runs_per_day を書いた lane は 1 日の回数を超えると呼ばない（利用枠の上限で落ちた lane は告知の時刻まで呼ばない・状態は端末ごと）。",
+  "lanes": [
+    {
+      "id": "codex",
+      "kind": "cli",
+      "argv": [
+        "codex",
+        "exec",
+        "-s",
+        "read-only",
+        "--skip-git-repo-check",
+        "-"
+      ],
+      "prompt_via": "stdin",
+      "external": true,
+      "timeout": 900,
+      "note": "回答は stdout だけ（stderr はセッションログ）。利用枠の上限で落ちると failed に capacity として残る",
+      "budget": {
+        "max_runs_per_day": 20
+      }
+    },
+    {
+      "id": "grok",
+      "kind": "cli",
+      "argv": [
+        "grok",
+        "-p",
+        "{prompt}"
+      ],
+      "prompt_via": "arg",
+      "external": true,
+      "timeout": 900
+    },
+    {
+      "id": "agy",
+      "kind": "cli",
+      "argv": [
+        "agy",
+        "--mode",
+        "plan",
+        "-p={prompt}"
+      ],
+      "prompt_via": "arg",
+      "external": true,
+      "timeout": 900
+    },
+    {
+      "id": "gemma4",
+      "kind": "ollama",
+      "base_url": "http://127.0.0.1:11434",
+      "model": "gemma4:26b",
+      "external": false,
+      "timeout": 1500,
+      "max_tokens": 3500,
+      "note": "回答が message.reasoning 側に入ることがある（runner が救済する）"
+    },
+    {
+      "id": "qwen3.6",
+      "kind": "ollama",
+      "base_url": "http://127.0.0.1:11434",
+      "model": "qwen3.6:35b",
+      "external": false,
+      "timeout": 1500,
+      "max_tokens": 3500,
+      "note": "chat 系で content が空になることがある（runner が /api/generate を think:false で再試行する）"
+    }
+  ]
+}

@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-10-02",
+  "updatedAt": "2026-12-11",
   "sourceOfTruth": "Claude Code plugin files are canonical; Codex and Antigravity files are platform adapters checked for drift.",
   "canonicalFiles": [
     {
       "path": ".claude-plugin/plugin.json",
-      "sha256": "62f9169d92fc648de6430c50bdbeca401a089b7442d708a6db3f6f4fd52cbfbc",
+      "sha256": "9b8df8df41b4ca7dcfb108e8bf97df78dbe9c6de6cac46a8ec7dd7fb9fc7cc0d",
       "codexAdapters": [
         ".codex-plugin/plugin.json",
         "skills/codex-build/SKILL.md"
@@ -16,7 +16,7 @@
     },
     {
       "path": ".claude-plugin/marketplace.json",
-      "sha256": "215118d38e3a1b0ef417b1026c48618450c7aa81672ffdd6b1a50babd57cc56b",
+      "sha256": "681e83b5b7600e70f891861876ac686b368da6422908df521a98967d5ca78c99",
       "codexAdapters": [
         ".codex-plugin/plugin.json",
         "skills/codex-build/SKILL.md"

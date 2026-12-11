@@ -1,29 +1,41 @@
 {
-  "description": "willink-claude-kit のハーネス hook。plugin として有効化すると Claude Code が登録する。ブロックする 3 本（PreToolUse）と、fail-open の 7 本、/oneshot の無人区間だけで働く 3 本（oneshot/state.json が無ければ何もしない）に分かれる。",
+  "description": "willink-claude-kit のハーネス hook。plugin として有効化すると Claude Code が登録する。ブロックする 4 本（PreToolUse の pre-bash-safety・pre-file-protect・pre-write-collision・pre-oneshot-scope。起動できない・時間切れ・想定外の終了でも止まる onFailure: block。Claude Code 2.1.295 以降で効き、それより前は無視される）と、fail-open の 10 本（PreToolUse の pre-coordinate-click は座標クリックに注意を返すだけ・pre-bash-trim-output は consumer が .claude/token-diet.json で有効にした時だけテストやビルドの長い出力を失敗の行と末尾に絞る（終了コードと全文は残す）・SessionEnd の session-end-check は取りこぼしを数えて知らせるだけで、どちらも止めない）、/oneshot の無人区間だけで働く 3 本（oneshot/state.json が無ければ何もしない）に分かれる。",
   "hooks": {
     "PreToolUse": [
       {
         "matcher": "Bash",
         "hooks": [
-          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-bash-safety.sh\"" }
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-bash-safety.sh\"", "onFailure": "block" }
         ]
       },
       {
         "matcher": "Write|Edit",
         "hooks": [
-          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-file-protect.sh\"" }
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-file-protect.sh\"", "onFailure": "block" }
         ]
       },
       {
         "matcher": "Write",
         "hooks": [
-          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-write-collision.sh\"" }
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-write-collision.sh\"", "onFailure": "block" }
         ]
       },
       {
         "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
         "hooks": [
-          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-oneshot-scope.sh\"" }
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-oneshot-scope.sh\"", "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-bash-trim-output.sh\"" }
+        ]
+      },
+      {
+        "matcher": ".*computer.*",
+        "hooks": [
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-coordinate-click.sh\"" }
         ]
       }
     ],
@@ -74,6 +86,13 @@
       {
         "hooks": [
           { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/instructions-loaded-log.sh\"" }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/session-end-check.sh\"" }
         ]
       }
     ],
